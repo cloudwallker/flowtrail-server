@@ -133,3 +133,5 @@ MySQL JUnit 设置 `FLOWTRAIL_TEST_MYSQL_URL / USER / PASSWORD`。真实进程�
 ## 界面体验
 
 本地持久化工作流服务，提供易读的执行面板、明确的操作反馈、键盘导航和窄屏布局。
+
+调用 `GET /api/workflows?name=demo` 可按工作流名称片段筛选目录，忽略大小写。省略参数时返回全部工作流。
