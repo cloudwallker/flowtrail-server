@@ -135,3 +135,5 @@ Project code is licensed under [MIT](LICENSE). Dependencies retain their own lic
 ## Interface
 
 A local durable workflow service with readable execution panels, clear operation feedback, keyboard navigation, and layouts for narrower screens.
+
+Filter the workflow catalog by passing a case-insensitive name fragment to `GET /api/workflows?name=demo`. Omit the parameter to list every workflow.
