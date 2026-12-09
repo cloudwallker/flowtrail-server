@@ -70,6 +70,7 @@ function showEvents(state) {
   $('cursor').textContent = 'seq ' + state.cursor;
   $('events').replaceChildren();
   for (const event of state.events) {
+    if ($('hide-deltas').checked && event.type === 'LLM_DELTA') continue;
     const line = element('div', null, 'event');
     line.append(element('span', '#' + event.seq, 'event-seq'), element('span', event.type + (event.nodeId ? ' · ' + event.nodeId : '') + (event.attemptId != null ? ' / ' + event.attemptId : '')));
     $('events').append(line);
@@ -215,6 +216,7 @@ $('run').addEventListener('click', () => action(async () => {
   notice('运行已创建，后台执行中。可切换页面后从历史记录查看。');
 }));
 $('reconnect').addEventListener('click', () => { if (active) connect(active); });
+$('hide-deltas').addEventListener('change', () => { if (active) showEvents(active.state); });
 $('resume').addEventListener('click', () => action(async () => {
   if (!active) return;
   const id = active.runId;
