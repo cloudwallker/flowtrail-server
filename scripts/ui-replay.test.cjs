@@ -19,8 +19,19 @@ function browserFixture(currentRun, pendingEvents = []) {
   vm.createContext(sandbox);
   const code = fs.readFileSync(require.resolve('../src/main/resources/static/app.js'), 'utf8').replace(/loadTemplate\(\); action\(refresh\);\s*$/, '');
   vm.runInContext(code, sandbox);
-  return { sandbox, sources, async watch() { await vm.runInContext("watchRun('run-a')", sandbox); return sources.at(-1); } };
+  return { sandbox, sources, elements, async watch() { await vm.runInContext("watchRun('run-a')", sandbox); return sources.at(-1); } };
 }
+
+test('hiding token events preserves the replay cursor and assembled output', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  fixture.elements.get('hide-deltas').checked = true;
+  source.receive({ data: JSON.stringify({ runId: 'run-a', seq: 1, type: 'LLM_DELTA', nodeId: 'n', attemptId: 'a', payload: {text: 'abc'} }) });
+  source.receive({ data: JSON.stringify({ runId: 'run-a', seq: 2, type: 'NODE_STARTED', nodeId: 'n', attemptId: 'a', payload: {} }) });
+  assert.equal(fixture.elements.get('events').childElementCount, 1);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 2');
+  assert.equal(fixture.elements.get('attempts').childElementCount, 1);
+});
 
 test('resumed run replays past an old terminal event into the new attempt', async () => {
   const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });

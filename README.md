@@ -135,3 +135,5 @@ Project code is licensed under [MIT](LICENSE). Dependencies retain their own lic
 ## Interface
 
 A local durable workflow service with readable execution panels, clear operation feedback, keyboard navigation, and layouts for narrower screens.
+
+In the run monitor, select the delta filter to see lifecycle events while the model continues streaming. Clearing the filter restores the retained event window. The replay cursor and assembled output stay available.
