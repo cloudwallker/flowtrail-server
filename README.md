@@ -141,3 +141,5 @@ In the run monitor, select the delta filter to see lifecycle events while the mo
 Search the most recent 150 timeline events by node ID or event type. The filter ignores case and works alongside the model delta toggle. Clearing it restores buffered events without moving the replay cursor.
 
 Pause automatic scrolling in the live timeline to read earlier events. Incoming events still update the replay cursor and the visible/total counter. Clear the checkbox to follow the newest event again.
+
+Filter the workflow catalog by passing a case-insensitive name fragment to `GET /api/workflows?name=demo`. Omit the parameter to list every workflow.

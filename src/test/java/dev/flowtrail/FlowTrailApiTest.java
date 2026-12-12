@@ -67,6 +67,12 @@ class FlowTrailApiTest {
     mvc.perform(get("/api/workflows"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].id").value(id));
+    mvc.perform(get("/api/workflows").param("name", " EM "))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].id").value(id));
+    mvc.perform(get("/api/workflows").param("name", "absent"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$").isEmpty());
   }
 
   @Test
