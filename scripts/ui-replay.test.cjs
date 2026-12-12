@@ -19,8 +19,19 @@ function browserFixture(currentRun, pendingEvents = []) {
   vm.createContext(sandbox);
   const code = fs.readFileSync(require.resolve('../src/main/resources/static/app.js'), 'utf8').replace(/loadTemplate\(\); action\(refresh\);\s*$/, '');
   vm.runInContext(code, sandbox);
-  return { sandbox, sources, async watch() { await vm.runInContext("watchRun('run-a')", sandbox); return sources.at(-1); } };
+  return { sandbox, sources, elements, async watch() { await vm.runInContext("watchRun('run-a')", sandbox); return sources.at(-1); } };
 }
+
+test('hiding token events preserves the replay cursor and assembled output', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  fixture.elements.get('hide-deltas').checked = true;
+  source.receive({ data: JSON.stringify({ runId: 'run-a', seq: 1, type: 'LLM_DELTA', nodeId: 'n', attemptId: 'a', payload: {text: 'abc'} }) });
+  source.receive({ data: JSON.stringify({ runId: 'run-a', seq: 2, type: 'NODE_STARTED', nodeId: 'n', attemptId: 'a', payload: {} }) });
+  assert.equal(fixture.elements.get('events').childElementCount, 1);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 2');
+  assert.equal(fixture.elements.get('attempts').childElementCount, 1);
+});
 
 test('resumed run replays past an old terminal event into the new attempt', async () => {
   const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
@@ -45,4 +56,48 @@ test('interrupted replay with a terminal snapshot reconnects for remaining event
   const source = await fixture.watch();
   await source.onerror();
   assert.equal(source.closed, false);
+});
+
+test('paused scrolling still receives and counts filtered live events', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  const timeline = fixture.elements.get('events');
+  timeline.scrollHeight = 500;
+  timeline.scrollTop = 41;
+  fixture.elements.get('pause-scroll').checked = true;
+  fixture.elements.get('event-filter').value = 'node';
+  for (const [seq, type] of [[1, 'RUN_STARTED'], [2, 'NODE_STARTED']]) {
+    source.receive({ data: JSON.stringify({ runId: 'run-a', seq, type, payload: {} }) });
+  }
+  assert.equal(timeline.scrollTop, 41);
+  assert.equal(fixture.elements.get('event-count').textContent, '显示 1 / 2');
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 2');
+  fixture.elements.get('pause-scroll').checked = false;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(timeline.scrollTop, 500);
+});
+
+test('filtering event types and nodes leaves the replay buffer intact', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  const query = fixture.elements.get('event-filter');
+  query.value = '  Summ  ';
+  for (const [seq, type, nodeId] of [[1, 'RUN_STARTED', null], [2, 'NODE_STARTED', 'summary'],
+      [3, 'LLM_DELTA', 'summary'], [4, 'NODE_STARTED', 'report']]) {
+    source.receive({ data: JSON.stringify({ runId: 'run-a', seq, type, nodeId, attemptId: 1, payload: { text: 'x' } }) });
+  }
+  const count = () => fixture.elements.get('events').childElementCount;
+  assert.equal(count(), 2);
+  fixture.elements.get('hide-deltas').checked = true;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 1);
+  query.value = 'started';
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 3);
+  query.value = '';
+  fixture.elements.get('hide-deltas').checked = false;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 4);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 4');
+  assert.equal(fixture.elements.get('attempts').childElementCount, 1);
 });

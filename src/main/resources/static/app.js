@@ -68,13 +68,20 @@ function showRun(run) {
 }
 function showEvents(state) {
   $('cursor').textContent = 'seq ' + state.cursor;
-  $('events').replaceChildren();
+  const timeline = $('events');
+  const previousTop = timeline.scrollTop;
+  timeline.replaceChildren();
+  const query = ($('event-filter').value || '').trim().toLowerCase();
   for (const event of state.events) {
+    if (query && !event.type.toLowerCase().includes(query) &&
+        !(event.nodeId || '').toLowerCase().includes(query)) continue;
+    if ($('hide-deltas').checked && event.type === 'LLM_DELTA') continue;
     const line = element('div', null, 'event');
     line.append(element('span', '#' + event.seq, 'event-seq'), element('span', event.type + (event.nodeId ? ' · ' + event.nodeId : '') + (event.attemptId != null ? ' / ' + event.attemptId : '')));
     $('events').append(line);
   }
-  $('events').scrollTop = $('events').scrollHeight;
+  timeline.scrollTop = $('pause-scroll').checked ? previousTop : timeline.scrollHeight;
+  $('event-count').textContent = '显示 ' + timeline.childElementCount + ' / ' + state.events.length;
   $('attempts').replaceChildren();
   for (const attempt of state.attempts.values()) {
     if (!attempt.text) continue;
@@ -215,6 +222,12 @@ $('run').addEventListener('click', () => action(async () => {
   notice('运行已创建，后台执行中。可切换页面后从历史记录查看。');
 }));
 $('reconnect').addEventListener('click', () => { if (active) connect(active); });
+$('hide-deltas').addEventListener('change', () => { if (active) showEvents(active.state); });
+$('event-filter').addEventListener('input', () => {
+  $('events').scrollTop = 0;
+  if (active) showEvents(active.state);
+});
+$('pause-scroll').addEventListener('change', () => { if (active) showEvents(active.state); });
 $('resume').addEventListener('click', () => action(async () => {
   if (!active) return;
   const id = active.runId;
