@@ -58,6 +58,25 @@ test('interrupted replay with a terminal snapshot reconnects for remaining event
   assert.equal(source.closed, false);
 });
 
+test('paused scrolling still receives and counts filtered live events', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  const timeline = fixture.elements.get('events');
+  timeline.scrollHeight = 500;
+  timeline.scrollTop = 41;
+  fixture.elements.get('pause-scroll').checked = true;
+  fixture.elements.get('event-filter').value = 'node';
+  for (const [seq, type] of [[1, 'RUN_STARTED'], [2, 'NODE_STARTED']]) {
+    source.receive({ data: JSON.stringify({ runId: 'run-a', seq, type, payload: {} }) });
+  }
+  assert.equal(timeline.scrollTop, 41);
+  assert.equal(fixture.elements.get('event-count').textContent, '显示 1 / 2');
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 2');
+  fixture.elements.get('pause-scroll').checked = false;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(timeline.scrollTop, 500);
+});
+
 test('filtering event types and nodes leaves the replay buffer intact', async () => {
   const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
   const source = await fixture.watch();
