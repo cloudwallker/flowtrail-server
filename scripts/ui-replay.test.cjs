@@ -101,3 +101,21 @@ test('filtering event types and nodes leaves the replay buffer intact', async ()
   assert.equal(fixture.elements.get('cursor').textContent, 'seq 4');
   assert.equal(fixture.elements.get('attempts').childElementCount, 1);
 });
+
+test('issue filter reuses unchanged rows and preserves the unfiltered replay', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'wf', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  const timeline = fixture.elements.get('events');
+  const rows = [];
+  timeline.append = function (line) { rows.push(line); this.childElementCount++; };
+  fixture.elements.get('issues-only').checked = true;
+  for (const [index, type] of ['NODE_FAILED', 'RUN_MANUAL_REVIEW', 'RUN_QUEUED'].entries()) {
+    source.receive({ data: JSON.stringify({ runId: 'run-a', seq: index + 1, type }) });
+  }
+  assert.equal(timeline.childElementCount, 2);
+  assert.equal(rows[0], rows[1]);
+  fixture.elements.get('issues-only').checked = false;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(timeline.childElementCount, 3);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 3');
+});

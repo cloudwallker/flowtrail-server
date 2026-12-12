@@ -66,18 +66,26 @@ function showRun(run) {
     $('nodes').append(card);
   }
 }
+// Event objects are immutable while replaying. Expired entries leave the cache with them.
+const eventRows = new WeakMap();
 function showEvents(state) {
   $('cursor').textContent = 'seq ' + state.cursor;
   const timeline = $('events');
   const previousTop = timeline.scrollTop;
   timeline.replaceChildren();
   const query = ($('event-filter').value || '').trim().toLowerCase();
+  const issuesOnly = $('issues-only').checked;
   for (const event of state.events) {
+    if (issuesOnly && !/_(FAILED|INTERRUPTED|MANUAL_REVIEW|CANCELLED)$/.test(event.type)) continue;
     if (query && !event.type.toLowerCase().includes(query) &&
         !(event.nodeId || '').toLowerCase().includes(query)) continue;
     if ($('hide-deltas').checked && event.type === 'LLM_DELTA') continue;
-    const line = element('div', null, 'event');
-    line.append(element('span', '#' + event.seq, 'event-seq'), element('span', event.type + (event.nodeId ? ' · ' + event.nodeId : '') + (event.attemptId != null ? ' / ' + event.attemptId : '')));
+    let line = eventRows.get(event);
+    if (!line) {
+      line = element('div', null, 'event');
+      line.append(element('span', '#' + event.seq, 'event-seq'), element('span', event.type + (event.nodeId ? ' · ' + event.nodeId : '') + (event.attemptId != null ? ' / ' + event.attemptId : '')));
+      eventRows.set(event, line);
+    }
     $('events').append(line);
   }
   timeline.scrollTop = $('pause-scroll').checked ? previousTop : timeline.scrollHeight;
@@ -222,6 +230,7 @@ $('run').addEventListener('click', () => action(async () => {
   notice('运行已创建，后台执行中。可切换页面后从历史记录查看。');
 }));
 $('reconnect').addEventListener('click', () => { if (active) connect(active); });
+$('issues-only').addEventListener('change', () => { if (active) showEvents(active.state); });
 $('hide-deltas').addEventListener('change', () => { if (active) showEvents(active.state); });
 $('event-filter').addEventListener('input', () => {
   $('events').scrollTop = 0;

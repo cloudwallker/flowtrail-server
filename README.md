@@ -143,3 +143,5 @@ Search the most recent 150 timeline events by node ID or event type. The filter 
 Pause automatic scrolling in the live timeline to read earlier events. Incoming events still update the replay cursor and the visible/total counter. Clear the checkbox to follow the newest event again.
 
 Filter the workflow catalog by passing a case-insensitive name fragment to `GET /api/workflows?name=demo`. Omit the parameter to list every workflow.
+
+Select **仅异常事件** in the event timeline to isolate failures, interruptions, cancellations and manual review among the latest 150 events. The search filter still applies, and the stream keeps advancing.
