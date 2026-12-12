@@ -137,3 +137,5 @@ Project code is licensed under [MIT](LICENSE). Dependencies retain their own lic
 A local durable workflow service with readable execution panels, clear operation feedback, keyboard navigation, and layouts for narrower screens.
 
 In the run monitor, select the delta filter to see lifecycle events while the model continues streaming. Clearing the filter restores the retained event window. The replay cursor and assembled output stay available.
+
+Search the most recent 150 timeline events by node ID or event type. The filter ignores case and works alongside the model delta toggle. Clearing it restores buffered events without moving the replay cursor.

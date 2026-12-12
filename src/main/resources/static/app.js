@@ -69,7 +69,10 @@ function showRun(run) {
 function showEvents(state) {
   $('cursor').textContent = 'seq ' + state.cursor;
   $('events').replaceChildren();
+  const query = ($('event-filter').value || '').trim().toLowerCase();
   for (const event of state.events) {
+    if (query && !event.type.toLowerCase().includes(query) &&
+        !(event.nodeId || '').toLowerCase().includes(query)) continue;
     if ($('hide-deltas').checked && event.type === 'LLM_DELTA') continue;
     const line = element('div', null, 'event');
     line.append(element('span', '#' + event.seq, 'event-seq'), element('span', event.type + (event.nodeId ? ' · ' + event.nodeId : '') + (event.attemptId != null ? ' / ' + event.attemptId : '')));
@@ -217,6 +220,7 @@ $('run').addEventListener('click', () => action(async () => {
 }));
 $('reconnect').addEventListener('click', () => { if (active) connect(active); });
 $('hide-deltas').addEventListener('change', () => { if (active) showEvents(active.state); });
+$('event-filter').addEventListener('input', () => { if (active) showEvents(active.state); });
 $('resume').addEventListener('click', () => action(async () => {
   if (!active) return;
   const id = active.runId;

@@ -57,3 +57,28 @@ test('interrupted replay with a terminal snapshot reconnects for remaining event
   await source.onerror();
   assert.equal(source.closed, false);
 });
+
+test('filtering event types and nodes leaves the replay buffer intact', async () => {
+  const fixture = browserFixture({ id: 'run-a', workflowId: 'workflow-a', status: 'RUNNING', nodes: [] });
+  const source = await fixture.watch();
+  const query = fixture.elements.get('event-filter');
+  query.value = '  Summ  ';
+  for (const [seq, type, nodeId] of [[1, 'RUN_STARTED', null], [2, 'NODE_STARTED', 'summary'],
+      [3, 'LLM_DELTA', 'summary'], [4, 'NODE_STARTED', 'report']]) {
+    source.receive({ data: JSON.stringify({ runId: 'run-a', seq, type, nodeId, attemptId: 1, payload: { text: 'x' } }) });
+  }
+  const count = () => fixture.elements.get('events').childElementCount;
+  assert.equal(count(), 2);
+  fixture.elements.get('hide-deltas').checked = true;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 1);
+  query.value = 'started';
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 3);
+  query.value = '';
+  fixture.elements.get('hide-deltas').checked = false;
+  vm.runInContext('showEvents(active.state)', fixture.sandbox);
+  assert.equal(count(), 4);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 4');
+  assert.equal(fixture.elements.get('attempts').childElementCount, 1);
+});
