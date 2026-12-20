@@ -182,6 +182,8 @@ public class WorkflowValidator {
                 "Credential headers must not be stored in workflow definitions");
           if (key.equalsIgnoreCase("Idempotency-Key"))
             throw ApiException.validation("Idempotency-Key is assigned by the runtime");
+          if (key.equalsIgnoreCase("X-FlowTrail-Request-Hash"))
+            throw ApiException.validation("X-FlowTrail-Request-Hash is assigned by the runtime");
         });
     if (node.idempotency() != null) {
       if (!method.equals("POST")

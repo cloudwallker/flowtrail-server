@@ -109,13 +109,78 @@ test('issue filter reuses unchanged rows and preserves the unfiltered replay', a
   const rows = [];
   timeline.append = function (line) { rows.push(line); this.childElementCount++; };
   fixture.elements.get('issues-only').checked = true;
-  for (const [index, type] of ['NODE_FAILED', 'RUN_MANUAL_REVIEW', 'RUN_QUEUED'].entries()) {
+  for (const [index, type] of ['NODE_FAILED', 'RUN_MANUAL_REVIEW', 'RUN_QUEUED', 'REVIEW_CONFLICT'].entries()) {
+    if (type === 'REVIEW_CONFLICT') vm.runInContext('active.reviewLoaded = true', fixture.sandbox);
     source.receive({ data: JSON.stringify({ runId: 'run-a', seq: index + 1, type }) });
   }
-  assert.equal(timeline.childElementCount, 2);
+  assert.equal(vm.runInContext('active.reviewLoaded', fixture.sandbox), false);
+  assert.equal(timeline.childElementCount, 3);
   assert.equal(rows[0], rows[1]);
   fixture.elements.get('issues-only').checked = false;
   vm.runInContext('showEvents(active.state)', fixture.sandbox);
-  assert.equal(timeline.childElementCount, 3);
-  assert.equal(fixture.elements.get('cursor').textContent, 'seq 3');
+  assert.equal(timeline.childElementCount, 4);
+  assert.equal(fixture.elements.get('cursor').textContent, 'seq 4');
+});
+
+test('receipt preview only enables the selected write and renders plain text', () => {
+  const { sandbox, elements } = browserFixture({});
+  vm.runInContext(`
+    active = {reviews: {enabled: true, pending: [
+      {nodeId:'east', operationKey:'op-east', requestHash:'hash-east'},
+      {nodeId:'west', operationKey:'op-west', requestHash:'hash-west'}
+    ]}};
+    $('review-node').value='east';
+    $('reviewer').value='desk-A';
+    $('review-receipt').value='{';
+    previewReceipt();
+  `, sandbox);
+  const submit = elements.get('review-confirm');
+  const preview = elements.get('receipt-preview');
+  assert.equal(submit.disabled, true);
+  const receipt = { operationKey:'op-east', requestHash:'wrong', receiptId:'R1',
+    response:'<em>plain text</em>', signature:'pending-verification' };
+  const field = elements.get('review-receipt');
+  field.value = JSON.stringify(receipt);
+  vm.runInContext('previewReceipt()', sandbox);
+  assert.equal(submit.disabled, true);
+  field.value = JSON.stringify({ ...receipt, requestHash:'hash-east' });
+  vm.runInContext('previewReceipt()', sandbox);
+  assert.equal(submit.disabled, false);
+  assert.equal(preview.textContent, receipt.response);
+  assert.equal(preview.innerHTML, undefined);
+  elements.get('review-node').value = 'west';
+  vm.runInContext('previewReceipt()', sandbox);
+  assert.equal(submit.disabled, true);
+  assert.equal(preview.hidden, true);
+  assert.equal(preview.textContent, '');
+});
+
+test('switching runs discards the draft and ignores stale review responses', async () => {
+  const { sandbox, elements } = browserFixture({});
+  const task = vm.runInContext(`
+    active = {runId:'run-a'};
+    $('review-panel').hidden=false;
+    $('review-receipt').value='old draft';
+    $('reviewer').value='desk-A';
+    loadReviews(active);
+  `, sandbox);
+  vm.runInContext('stopMonitor()', sandbox);
+  await task;
+  assert.equal(elements.get('review-panel').hidden, true);
+  assert.equal(elements.get('review-receipt').value, '');
+  assert.equal(elements.get('reviewer').value, '');
+
+  // Avoid duplicate entries across pages and discard old pages on refresh.
+  sandbox.fetch = async path => ({
+    ok: true, status: 200,
+    headers: { get: () => path.endsWith('offset=0') ? '50' : null },
+    json: async () => (path.endsWith('offset=0') ? ['old'] : ['old', 'next']).map(runId => ({runId}))
+  });
+  await vm.runInContext('refreshInbox()', sandbox);
+  assert.equal(elements.get('inbox-more').hidden, false);
+  await vm.runInContext('refreshInbox(nextOffset)', sandbox);
+  assert.equal(elements.get('review-tasks').childElementCount, 2);
+  assert.equal(elements.get('inbox-more').hidden, true);
+  await vm.runInContext('refreshInbox()', sandbox);
+  assert.equal(elements.get('review-tasks').childElementCount, 1);
 });

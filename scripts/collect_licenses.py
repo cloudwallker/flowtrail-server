@@ -7,7 +7,7 @@ import re
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = ROOT.name
+NAME = "flowtrail-server"  # Maven finalName is independent of the checkout directory.
 LEGAL = re.compile(r"^(license|licence|notice|copying|copyright)", re.I)
 
 

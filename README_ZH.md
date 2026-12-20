@@ -2,11 +2,11 @@
 
 ### 可恢复的 Java 工作流服务，支持检查点与持久化事件重放
 
-**通过 JSON DAG 编排 TEXT、HTTP 和 LLM 节点，在网页中查看并行执行、模型片段和尝试历史。检查点、持久化事件重放与外部写核查，让中断后的恢复有据可查。**
+**用 Java 编排 JSON 工作流并回放持久化事件。报告已保存但回执丢失时，可核验签名回执，继续执行后继节点，避免重复写入。**
 
 [English](README.md) | 中文
 
-[快速开始](#快速开始) · [业务报告演示](#业务报告演示) · [已实现能力](#已实现能力) · [文档与验证](#文档与验证)
+[快速开始](#快速开始) · [签名回执复核](#签名回执复核) · [业务报告演示](#业务报告演示) · [已实现能力](#已实现能力) · [文档与验证](#文档与验证)
 
 <img src="docs/images/monitor-result.jpg" alt="实际网页执行结果：mock 摘要成功、节点尝试与事件追平状态" width="320">
 
@@ -26,6 +26,51 @@ java -jar target/flowtrail-server.jar
 打开 **http://127.0.0.1:18081**。默认 H2 文件数据库支持离线文本和显式 mock 模板；无需额外服务即可查看摘要的流式执行。
 
 Windows 可双击 `start.bat`，或运行 `bin/start.ps1`；Linux/macOS 使用 `sh bin/start.sh`。启动器优先使用 `JAVA_HOME` 并固定项目工作目录。构建产生 `target/flowtrail-server-dist.zip`，解压后只需 JDK 21+。`start.bat -Check` 可检查环境。
+
+## 签名回执复核
+
+报告服务把数据写入 SQLite 后立即断开连接。这条工作流没有自动核查协议。即使点过普通恢复，写入节点仍停在 `MANUAL_REVIEW`，后继节点保持跳过。
+
+### 90 秒演示
+
+构建 JAR 后，在 Python 3.10 以上环境运行以下命令。脚本自行启动本地服务和临时 H2 数据库，在 Java 服务之外生成临时签名密钥。
+
+```sh
+python -m pip install cryptography
+python scripts/review_smoke.py --interactive
+```
+
+1. 在两个标签页打开终端给出的本地地址。查看待核查的 `save` 和尚未执行的 `publish`。
+2. 两页都粘贴终端打印的签名回执，复核人标记分别填 `desk-A` 和 `desk-B`。核对操作键和响应预览。
+3. 先在第一页确认，再提交第二页的旧表单。刷新复核状态后，可以看到一条已确认记录和一条 HTTP 409 冲突记录。后继节点只执行一次。按 Ctrl+C 结束演示。
+
+<img src="docs/images/review-confirmed.png" alt="本地报告复核页面显示回执已确认，保存和后继节点都执行成功" width="580">
+
+### 接口和信任边界
+
+- `GET /api/reviews/pending` 按等待时间列出待复核运行，每页 50 条。将响应头 `X-Next-Offset` 的值作为下一页的 `offset` 参数，队列发生变化时从首页刷新。`GET /api/runs/{id}/reviews` 返回待复核操作、验签是否启用和最近 100 条通过验签的裁决或冲突记录。完整记录可从事件历史读取。
+- `POST /api/runs/{id}/reviews/{nodeId}` 的请求结构为 `{"reviewer":"desk-A","receipt":{...}}`，其中 `receipt` 填入下游完整签名回执。成功时返回 HTTP 200 和更新后的运行。缺证或验签失败返回 400，已验签但不匹配或已处理返回 409，未配置公钥返回 503。
+- `FLOWTRAIL_REVIEW_PUBLIC_KEY` 使用 Base64 编码的 Ed25519 X.509 SubjectPublicKeyInfo 公钥。下游必须把服务指定的 `Idempotency-Key`、`X-FlowTrail-Request-Hash` 与已提交的响应一起保存。后者是冻结请求 JSON 的 SHA-256 小写十六进制摘要，下游原样保存即可。
+- 回执含 `operationKey`、`requestHash`、`receiptId`、`response` 和 Base64 编码的 `signature`。签名原文按顺序拼接固定文本 `flowtrail:confirmed:v1`、操作键、请求摘要、回执编号和响应 UTF-8 字节的 SHA-256 小写十六进制摘要。各段用 LF 分隔，末尾不加换行，整体按 UTF-8 编码。下游仅对已确认写入的结果签名。参见[演示签发器](scripts/review_smoke.py)。
+- 复核与调度、恢复共用运行行锁。外部写结果、节点输出、审计事件及重新排队在同一笔事务中提交，保留原尝试历史。还有待核查节点时，汇合节点继续等待。独立分支失败时保持失败状态。复核操作不会重发原始 POST。
+
+本地服务信任一个下游签发方。复核人标记仅用于记录，当前演示没有操作员认证或租户隔离。缺少可信凭证时应继续挂起。
+
+### 复现实验
+
+```sh
+python scripts/review_smoke.py
+python scripts/review_smoke.py --baseline /path/to/pre-review.jar
+```
+
+第二条命令可选。按下文配置本地专用测试库后，追加 `--mysql` 参数即可让两个 Java 进程连接同一个 MySQL 库竞争复核。H2 模式由两个客户端访问同一服务。两种模式均使用本地 HTTP 模拟下游，原始数据保存在 `target/review-*.json`。
+
+| 单笔回执丢失 · 本地 H2 与 MySQL 8.4 | POST 次数 | 下游写入 | 有效复核 | 后继提交 |
+| --- | ---: | ---: | ---: | ---: |
+| 旧版普通恢复 | 1 | 1 | 0 | 0 |
+| 签名回执、双人竞争与进程重启 | 1 | 1 | 1 | 1 |
+
+脚本还会让两条并行分支同时丢失回执，依次验证正序、倒序和四人同步竞争。每组下游写入两次，汇合节点仅提交一次，并从原游标核对事件重放。`ReviewStoreTest` 在重新排队的最后一条事件写入时触发失败，核对整笔事务是否回滚。
 
 ## 业务报告演示
 
@@ -104,7 +149,7 @@ java -jar target/flowtrail-server.jar
 
 ## 文档与验证
 
-0.2.0 本地完整验收通过 **48 项 Maven 测试**、7 项网页回归和 5 项报告服务 HTTP 测试。最终 JAR 在 MySQL 上通过五组恢复场景，其中两组真实强杀并重启 Java 进程；覆盖成功检查点复用、模型尝试隔离、SSE 重放和响应丢失后的外部写核查。完整环境与结果见[验证记录](docs/verification-0.2.md)。
+复核版在启用 MySQL 的环境中通过 **54 项 Maven 测试**、13 项网页回归和 6 项报告服务 HTTP 测试。原有五组恢复场景在 H2 与 MySQL 均通过。早期基线见 [0.2.0 验证记录](docs/verification-0.2.md)。
 
 ```sh
 mvn clean verify

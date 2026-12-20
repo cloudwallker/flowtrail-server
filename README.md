@@ -2,11 +2,13 @@
 
 ### Recoverable Java workflows with checkpoints and persistent event replay
 
-**Orchestrate TEXT, HTTP, and LLM nodes with JSON DAGs, then inspect parallel execution, model streams, and attempt history in a local web UI. Checkpoints, persistent event replay, and external-write reconciliation make recovery traceable.**
+**Run JSON workflows with Java, inspect parallel execution and replay committed events. When a report was saved but its response was lost, verify a signed receipt and continue without sending the write again.**
+
+用 Java 编排 JSON 工作流并回放持久化事件。报告已保存但回执丢失时，可核验签名回执，继续执行后继节点，避免重复写入。
 
 English | [中文](README_ZH.md)
 
-[Quick Start](#quick-start) · [Report Demo](#report-demo) · [Features](#features) · [Documentation and Verification](#documentation-and-verification)
+[Quick Start](#quick-start) · [Receipt review](#receipt-review) · [Report Demo](#report-demo) · [Features](#features) · [Documentation and Verification](#documentation-and-verification)
 
 <img src="docs/images/monitor-result.jpg" alt="Actual web execution: successful mock summary, node attempt, and caught-up events" width="320">
 
@@ -26,6 +28,51 @@ java -jar target/flowtrail-server.jar
 Open **http://127.0.0.1:18081**. The default file-backed H2 database supports offline text workflows and explicitly labeled mock templates. Stream a summary without running additional services.
 
 On Windows, use `start.bat` or `bin/start.ps1`; on Linux/macOS, use `sh bin/start.sh`. Launchers prefer `JAVA_HOME` and set the project working directory. The build creates `target/flowtrail-server-dist.zip`; the extracted package requires only JDK 21+. Run `start.bat -Check` to check the environment.
+
+## Receipt review
+
+An HTTP peer commits a report to SQLite and drops the connection. The workflow has no automatic lookup contract. Even after a normal resume, the write remains in `MANUAL_REVIEW` and the next node stays skipped.
+
+### 90-second demo
+
+After building the JAR, use Python 3.10+ with `cryptography` installed. The demo starts its own loopback servers, uses a temporary H2 database and generates an ephemeral signing key outside the Java service.
+
+```sh
+python -m pip install cryptography
+python scripts/review_smoke.py --interactive
+```
+
+1. Open the printed local URL in two tabs. Find the pending `save` node and the skipped `publish` node.
+2. In both tabs paste the signed JSON printed by the script. Use reviewer labels `desk-A` and `desk-B`. Check the operation key and response preview.
+3. Confirm in the first tab, then submit the stale second form. Refresh the review panel. One receipt took effect, the other request returned HTTP 409 and the successor ran once. Stop the demo with Ctrl+C.
+
+<img src="docs/images/review-confirmed.png" alt="Local report review with a confirmed receipt and both save and publish completed" width="580">
+
+### API and trust boundary
+
+- `GET /api/reviews/pending` lists pending runs oldest first, 50 per page. When present, pass the `X-Next-Offset` response header as the next `offset` query parameter. Refresh from the first page after the queue changes. `GET /api/runs/{id}/reviews` shows pending operations, whether a trusted key is configured and the latest 100 verified decisions or conflicts. The event history retains the full sequence.
+- `POST /api/runs/{id}/reviews/{nodeId}` accepts `{"reviewer":"desk-A","receipt":{...}}`. Supply the complete signed receipt. HTTP 200 returns the updated run. A malformed or invalid receipt gets 400, a valid but mismatched or already settled receipt gets 409, and an unconfigured verifier returns 503.
+- Set `FLOWTRAIL_REVIEW_PUBLIC_KEY` to the issuer's Base64-encoded X.509 SubjectPublicKeyInfo for Ed25519. The issuer must persist the server-assigned `Idempotency-Key` and `X-FlowTrail-Request-Hash` alongside the committed response. The latter is the lowercase SHA-256 of the frozen request JSON. Treat it as an opaque identifier.
+- A receipt contains `operationKey`, `requestHash`, `receiptId`, `response`, and Base64 `signature`. The signed UTF-8 message joins the literal `flowtrail:confirmed:v1`, operation key, request hash, receipt ID and lowercase SHA-256 of the UTF-8 response with LF separators and no trailing LF. Only attest to a confirmed write. See the [demo issuer](scripts/review_smoke.py).
+- The run row lock serializes review with scheduling and resume. One transaction records the external result, node output, audit and requeue event. Original attempts remain intact. Other pending reviews block the join. A separate failed branch keeps the run failed. Review cannot resend the original POST.
+
+This local application trusts one downstream issuer. A reviewer label supplies audit context only. The demo provides no operator authentication or tenant isolation. Without credible evidence leave the write pending.
+
+### Reproduce the comparison
+
+```sh
+python scripts/review_smoke.py
+python scripts/review_smoke.py --baseline /path/to/pre-review.jar
+```
+
+The second command is optional. For a MySQL test use the dedicated loopback database settings below and append `--mysql`. This mode races two Java processes against the same database. The H2 mode races two clients in one process. Both modes use a local HTTP peer and emit JSON under `target/review-*.json`.
+
+| Single lost response · local H2 and MySQL 8.4 | POSTs | Downstream writes | Effective reviews | Successor commits |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier build, ordinary resume | 1 | 1 | 0 | 0 |
+| Signed receipt, two competing reviewers and restarts | 1 | 1 | 1 | 1 |
+
+The script also drops two parallel responses and checks both review orders and a four-client race. Each case commits two writes and one join. It checks replay from a saved event cursor. `ReviewStoreTest` forces the last enqueue event to fail and checks that all changes roll back.
 
 ## Report Demo
 
@@ -104,7 +151,7 @@ java -jar target/flowtrail-server.jar
 
 ## Documentation and Verification
 
-The complete local 0.2.0 verification passed **48 Maven tests**, 7 web-state regression tests, and 5 report-service HTTP tests. The final JAR passed five recovery scenarios on MySQL, including two that forcibly terminated and restarted the Java process. These cover committed-checkpoint reuse, model-attempt isolation, SSE replay, and external-write reconciliation after a lost response. Environment and results are recorded in the [verification report](docs/verification-0.2.md).
+The receipt-review build passed **54 Maven tests** with MySQL enabled, 13 web-state tests and 6 report-service HTTP tests. Five original recovery scenarios passed on H2 and MySQL. See the [earlier 0.2.0 verification report](docs/verification-0.2.md) for the original baseline.
 
 ```sh
 mvn clean verify

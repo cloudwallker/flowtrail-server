@@ -42,6 +42,7 @@ p, pre, .answer, .item-title, .notice { overflow-wrap: anywhere; }
 button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 4px; }
 .skip-link { position: fixed; top: -100px; left: 16px; z-index: 20; padding: 12px 18px; background: white; color: var(--accent); border: 2px solid var(--accent); border-radius: 8px; }
 .skip-link:focus { top: 12px; }
+.skip-link:not(:focus) { clip-path: inset(50%); }
 @media (max-width: 600px) {
   header { padding: 18px; flex-wrap: wrap; gap: 12px; }
   main { padding: 28px 16px 40px; }
@@ -59,3 +60,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .event-list { max-height: 360px; padding: 12px 16px; background: #f6f9f8; border: 1px solid var(--border); border-radius: 10px; font-size: 14px; }
 .event { align-items: baseline; gap: 16px; padding: 10px 0; }
 .event > :last-child { min-width: 0; overflow-wrap: anywhere; }
+#review-panel { margin-bottom: 24px; border-top: 4px solid var(--accent); }
+#review-inbox { margin: 0 0 20px; padding: 16px 22px; }
+#review-count { font-size: 16px; font-weight: 600; }
+#review-tasks { max-height: 300px; overflow: auto; }
+#review-tasks a { display: block; overflow-wrap: anywhere; }
+.review-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.2fr); gap: 28px; }
+.review-fields { padding: 12px 16px; background: #f4f8f7; border-radius: 10px; }
+.review-fields dt { color: var(--readable-muted); font-size: 13px; }
+.review-fields dd { margin: 4px 0 12px; font: 14px/1.5 Consolas,monospace; overflow-wrap: anywhere; }
+.review-fields dd:last-child { margin-bottom: 0; }
+#review-receipt { font: 14px/1.6 Consolas,monospace; }
+#receipt-preview { max-height: 160px; overflow: auto; background: var(--soft); padding: 12px; border-radius: 8px; }
+#review-confirm { margin-top: 12px; }
+#review-confirm:disabled { cursor: not-allowed; }
+#receipt-status.invalid { color: #963c28; }
+#review-history { max-height: 310px; overflow: auto; }
+@media (max-width: 760px) { .review-grid { grid-template-columns: 1fr; gap: 0; } }

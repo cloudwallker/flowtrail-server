@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 MAX_BODY = 256 * 1024
 
 
-def create_server(host, port, database):
+def create_server(host, port, database, *, before_drop=None):
     database = Path(database).resolve()
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -27,6 +27,9 @@ def create_server(host, port, database):
                 response TEXT NOT NULL, drop_consumed INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS receipt_bindings (
+                operation_key TEXT PRIMARY KEY, request_hash TEXT NOT NULL
+            );
         """)
 
     def count(connection, name):
@@ -123,12 +126,17 @@ def create_server(host, port, database):
                 else:
                     response = {"key": key, "report": report, "sha256": digest, "mode": "mock"}
                     connection.execute("INSERT INTO reports(operation_key,digest,response) VALUES (?,?,?)", (key, digest, json.dumps(response, ensure_ascii=False)))
+                    request_hash = self.headers.get("X-FlowTrail-Request-Hash")
+                    if request_hash:
+                        connection.execute("INSERT INTO receipt_bindings VALUES (?,?)", (key, request_hash))
                     count(connection, "writes")
                 if self.headers.get("X-Demo-Drop-Response") == "once" and (not row or not row[2]):
                     connection.execute("UPDATE reports SET drop_consumed=1 WHERE operation_key=?", (key,))
                     drop = True
                 connection.commit()
             if drop:
+                if before_drop:
+                    before_drop(key)
                 self.close_connection = True
                 try:
                     self.connection.shutdown(socket.SHUT_RDWR)

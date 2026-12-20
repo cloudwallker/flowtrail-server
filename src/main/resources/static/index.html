@@ -7,6 +7,39 @@
 <section class="intro"><div><div class="eyebrow">WORKFLOW LABORATORY</div><h1>让每一步执行，都有迹可循。</h1><p>并行生成报告，查看实时输出，追溯每一次执行尝试。</p></div><span class="pill">DAG · 检查点 · 事件回放</span></section>
 <p id="operation-status" class="operation-status" role="status" hidden>正在处理，请稍候…</p>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+<details id="review-inbox" class="panel" hidden>
+<summary id="review-count">待复核运行</summary>
+<p class="hint">按等待时间排列，每次加载 50 条。点击工作流可在新标签页打开复核页面。</p>
+<div id="review-tasks" class="list"></div>
+<div class="toolbar"><button class="secondary" id="inbox-refresh">刷新待办</button><button class="secondary" id="inbox-more" hidden>加载更多</button></div>
+</details>
+<section id="review-panel" class="panel" aria-labelledby="review-heading" hidden>
+<div class="panel-title"><h2 id="review-heading">外部写入复核</h2><button id="review-refresh" class="secondary">刷新复核状态</button></div>
+<p id="review-info" class="hint" role="status"></p>
+<form id="review-form" hidden>
+<div class="review-grid">
+<div>
+<label for="review-node">待复核节点</label>
+<select id="review-node"></select>
+<dl class="review-fields">
+<dt>原始操作键</dt><dd id="review-key"></dd>
+<dt>冻结请求摘要</dt><dd id="review-hash"></dd>
+</dl>
+<label for="reviewer">复核人标记</label>
+<input id="reviewer" required maxlength="48" placeholder="例如 desk-A" autocomplete="off" aria-describedby="review-label-note">
+<p class="hint" id="review-label-note">仅用于本地记录，未验证复核人身份。</p>
+</div>
+<div>
+<label for="review-receipt">已签名的下游回执（JSON）</label>
+<textarea id="review-receipt" required rows="5" spellcheck="false" placeholder="粘贴由下游系统签发的回执"></textarea>
+<p id="receipt-status" role="status" class="hint"></p>
+<pre id="receipt-preview" hidden></pre>
+<button type="submit" id="review-confirm" class="primary" disabled>验签并确认已写入</button>
+</div>
+</div>
+</form>
+<div id="review-history" class="list"></div>
+</section>
 <div class="grid"><div class="stack">
 <section class="panel">
 <div class="panel-title"><div><p class="panel-kicker">01 / 定义与运行</p><h2>工作流定义</h2></div><button id="example" class="secondary">加载模板</button></div>
