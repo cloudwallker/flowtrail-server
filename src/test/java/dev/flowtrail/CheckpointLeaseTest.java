@@ -179,6 +179,13 @@ class MySqlCheckpointTest {
   }
 
   @Test
+  void mysqlSchedulingAndDetailsHaveBoundedReadCounts() throws Exception {
+    try (var db = new SingleConnectionDataSource(mysql().getConnection(), true)) {
+      RuntimeDispatchTest.verifyReads(db);
+    }
+  }
+
+  @Test
   void mysqlEpochFenceAndCheckpointRecovery() throws Exception {
     CheckpointLeaseTest.verifyLease(mysql());
   }
@@ -224,9 +231,12 @@ class MySqlCheckpointTest {
       int attempt = store.begin(lease, "first", "hash");
       store.complete(lease, "first", attempt, NodeStatus.PENDING, null, "retry", 0, 250);
       jdbc.execute("SET SESSION timestamp = 1700000001.124");
+      assertThat(store.snapshot(run.id()).nodes().get("first").ready()).isFalse();
       assertThat(store.begin(lease, "first", "hash")).isZero();
       jdbc.execute("SET SESSION timestamp = 1700000001.125");
+      assertThat(store.snapshot(run.id()).nodes().get("first").ready()).isTrue();
       assertThat(store.begin(lease, "first", "hash")).isEqualTo(2);
+      assertThat(store.snapshot(run.id()).nodes().get("first").ready()).isFalse();
     }
   }
 }
