@@ -102,8 +102,7 @@ public class RunCoordinator {
       return;
     }
     RunSnapshot snapshot = store.snapshot(session.lease.runId());
-    Map<String, NodeResult> results = new HashMap<>();
-    snapshot.run().nodes().forEach(node -> results.put(node.id(), node));
+    Map<String, RunSnapshot.Node> results = snapshot.nodes();
     if (results.values().stream()
         .anyMatch(n -> n.status() == NodeStatus.FAILED || n.status() == NodeStatus.MANUAL_REVIEW))
       return;
@@ -111,8 +110,7 @@ public class RunCoordinator {
     snapshot.definitions().forEach(n -> definitions.put(n.id(), n));
     for (NodeDefinition node : snapshot.definitions()) {
       if (session.active.size() >= perRun) return;
-      if (results.get(node.id()).status() != NodeStatus.PENDING
-          || session.active.contains(node.id())) continue;
+      if (!results.get(node.id()).ready() || session.active.contains(node.id())) continue;
       if (node.dependsOn().stream()
           .anyMatch(id -> results.get(id).status() != NodeStatus.SUCCEEDED)) continue;
       if (!capacity.tryAcquire()) return;
@@ -139,14 +137,14 @@ public class RunCoordinator {
               session.lease,
               node.id(),
               RuntimeStore.digest(
-                  store.json(Map.of("inputs", snapshot.run().inputs(), "ancestors", ancestors))));
+                  store.json(Map.of("inputs", snapshot.inputs(), "ancestors", ancestors))));
       if (attempt == 0) return;
       ExecutionContext context =
           new ExecutionContext(
-              snapshot.run().id(),
+              snapshot.runId(),
               node.id(),
               attempt,
-              snapshot.run().inputs(),
+              snapshot.inputs(),
               ancestors,
               snapshot.models().get(node.modelRef()),
               text ->
@@ -229,11 +227,11 @@ public class RunCoordinator {
   private void collectAncestors(
       NodeDefinition node,
       Map<String, NodeDefinition> definitions,
-      Map<String, NodeResult> results,
+      Map<String, RunSnapshot.Node> results,
       Map<String, String> outputs) {
     for (String id : node.dependsOn())
       if (!outputs.containsKey(id)) {
-        NodeResult result = results.get(id);
+        RunSnapshot.Node result = results.get(id);
         if (result.status() != NodeStatus.SUCCEEDED)
           throw new IllegalStateException("Ancestor is not committed");
         outputs.put(id, result.output());

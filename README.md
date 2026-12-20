@@ -2,7 +2,7 @@
 
 ### Recoverable Java workflows with checkpoints and persistent event replay
 
-**Orchestrate TEXT, HTTP, and LLM nodes with JSON DAGs, then inspect parallel execution, model streams, and attempt history in a local web UI. Checkpoints, persistent event replay, and external-write reconciliation make recovery traceable.**
+**Run JSON workflows in Java with bounded parallelism, database-timed retries and checkpoint recovery. Inspect node attempts, replay events and reconcile external writes in the local web UI.**
 
 English | [中文](README_ZH.md)
 
@@ -66,6 +66,14 @@ Other templates cover document summaries, API data interpretation, and offline t
 
 Interrupted LLM nodes regenerate in a new attempt; committed successful outputs are reused. A POST without a reliable reconciliation protocol enters `MANUAL_REVIEW`. A lease cannot retract an HTTP request already sent, and idempotency depends on the downstream service honoring its declared contract.
 
+## Scheduling and read cost
+
+The scheduler checks retry deadlines in the database before assigning a worker. The worker checks the lease, node state and deadline again inside the start transaction. A delayed node can no longer consume the only dispatch slot while another branch is ready.
+
+The scheduling snapshot reads committed node outputs and the frozen definition in two SELECTs. Details and nonempty history pages load run headers, attempts and ordered nodes in three SELECTs. The grouping key includes both run ID and node ID. An empty result takes one query.
+
+Run `mvn -Dtest=RuntimeDispatchTest test` for H2. The MySQL suite repeats the query counts and checks a retry at 249 and 250 ms. For three runs with 30 nodes each, local JDBC measurements went from 32 to 2 SELECTs per scheduling snapshot and 94 to 3 per history page. The measurements count prepared SELECT statements only. Other coordination work and end-to-end latency are outside these counts.
+
 ## Asynchronous API
 
 ```powershell
@@ -106,7 +114,7 @@ java -jar target/flowtrail-server.jar
 
 ## Documentation and Verification
 
-The lease precision change passed 50 Maven tests including four on MySQL 8.4.0. Five recovery scenarios passed in each of three isolated databases, with two forced Java restarts per round. The model and report endpoints ran locally as test doubles. The lost-reply cases recorded one POST each, including the path that required manual review.
+The scheduling and read changes passed 54 Maven tests, including five on MySQL 8.4.0. A one-connection H2 pool returned the latest 50 out of 51 runs with all 1,500 nodes in order. Five recovery scenarios passed in each of three isolated databases, with two forced Java restarts per round. The model and report endpoints ran locally as test doubles. The lost-reply cases recorded one POST each, including the path that required manual review.
 
 The complete local 0.2.0 verification passed **48 Maven tests**, 7 web-state regression tests, and 5 report-service HTTP tests. The final JAR passed five recovery scenarios on MySQL, including two that forcibly terminated and restarted the Java process. These cover committed-checkpoint reuse, model-attempt isolation, SSE replay, and external-write reconciliation after a lost response. Environment and results are recorded in the [verification report](docs/verification-0.2.md).
 

@@ -91,28 +91,46 @@ public class RuntimeStore {
         });
   }
 
+  private static final String HEADERS =
+      "SELECT id,workflow_id,status,inputs_json,started_at,finished_at FROM workflow_run ";
+
   public Optional<Run> find(String id) {
-    return jdbc.query("SELECT * FROM workflow_run WHERE id=?", (rs, n) -> mapRun(rs), id).stream()
-        .findFirst();
+    return tx.execute(status -> readRuns(HEADERS + "WHERE id=?", id).stream().findFirst());
   }
 
   public List<Run> list(String workflowId) {
-    return jdbc.query(
-        "SELECT * FROM workflow_run WHERE workflow_id=? ORDER BY started_at DESC,id DESC LIMIT 50",
-        (rs, n) -> mapRun(rs),
-        workflowId);
+    return tx.execute(
+        status ->
+            readRuns(
+                HEADERS + "WHERE workflow_id=? ORDER BY started_at DESC,id DESC LIMIT 50",
+                workflowId));
   }
 
+  /** The scheduler needs committed outputs and retry eligibility, never attempt history. */
   public RunSnapshot snapshot(String id) {
+    Map<String, RunSnapshot.Node> nodes = new LinkedHashMap<>();
+    jdbc.query(
+        "SELECT node_id,status,output,(ready_at IS NULL OR ready_at<=CURRENT_TIMESTAMP(6)) AS due FROM node_run WHERE run_id=? ORDER BY position_index",
+        row -> {
+          nodes.put(
+              row.getString("node_id"),
+              new RunSnapshot.Node(
+                  NodeStatus.valueOf(row.getString("status")),
+                  row.getString("output"),
+                  row.getBoolean("due")));
+        },
+        id);
     return jdbc.queryForObject(
-        "SELECT * FROM workflow_run WHERE id=?",
+        "SELECT id,inputs_json,snapshot_json,models_json FROM workflow_run WHERE id=?",
         (rs, n) ->
             new RunSnapshot(
-                mapRun(rs),
+                rs.getString("id"),
+                read(rs.getString("inputs_json"), new TypeReference<Map<String, String>>() {}),
                 read(rs.getString("snapshot_json"), new TypeReference<List<NodeDefinition>>() {}),
                 read(
                     rs.getString("models_json"),
-                    new TypeReference<Map<String, ModelSnapshot>>() {})),
+                    new TypeReference<Map<String, ModelSnapshot>>() {}),
+                Map.copyOf(nodes)),
         id);
   }
 
@@ -440,44 +458,68 @@ public class RuntimeStore {
         });
   }
 
-  private Run mapRun(ResultSet rs) throws SQLException {
-    String id = rs.getString("id");
-    List<NodeResult> nodes =
+  private record NodeKey(String run, String node) {}
+
+  /** Finish each result set before issuing another query. The caller bounds a page to 50 runs. */
+  private List<Run> readRuns(String sql, String key) {
+    List<Run> runs =
         jdbc.query(
-            "SELECT * FROM node_run WHERE run_id=? ORDER BY position_index",
-            (nr, n) -> {
-              String node = nr.getString("node_id");
-              List<NodeAttempt> attempts =
-                  jdbc.query(
-                      "SELECT * FROM node_attempt WHERE run_id=? AND node_id=? ORDER BY attempt_id",
-                      (ar, a) ->
-                          new NodeAttempt(
-                              ar.getInt("attempt_id"),
-                              ar.getString("status"),
-                              ar.getString("output"),
-                              ar.getString("error"),
-                              instant(ar, "started_at"),
-                              instant(ar, "finished_at")),
-                      id,
-                      node);
-              return new NodeResult(
-                  node,
-                  NodeStatus.valueOf(nr.getString("status")),
-                  nr.getString("output"),
-                  nr.getString("error"),
-                  nr.getLong("duration_ms"),
-                  nr.getInt("attempt_id"),
-                  attempts);
-            },
-            id);
-    return new Run(
-        id,
-        rs.getString("workflow_id"),
-        RunStatus.valueOf(rs.getString("status")),
-        read(rs.getString("inputs_json"), new TypeReference<Map<String, String>>() {}),
-        nodes,
-        instant(rs, "started_at"),
-        instant(rs, "finished_at"));
+            sql,
+            (rs, n) ->
+                new Run(
+                    rs.getString("id"),
+                    rs.getString("workflow_id"),
+                    RunStatus.valueOf(rs.getString("status")),
+                    read(rs.getString("inputs_json"), new TypeReference<Map<String, String>>() {}),
+                    new ArrayList<>(),
+                    instant(rs, "started_at"),
+                    instant(rs, "finished_at")),
+            key);
+    if (runs.isEmpty()) return runs;
+
+    Map<String, List<NodeResult>> byRun = new LinkedHashMap<>();
+    runs.forEach(run -> byRun.put(run.id(), run.nodes()));
+    String placeholders = String.join(",", Collections.nCopies(runs.size(), "?"));
+    Object[] ids = byRun.keySet().toArray();
+    Map<NodeKey, List<NodeAttempt>> attempts = new HashMap<>();
+    jdbc.query(
+        "SELECT run_id,node_id,attempt_id,status,output,error,started_at,finished_at FROM node_attempt WHERE run_id IN ("
+            + placeholders
+            + ") ORDER BY run_id,node_id,attempt_id",
+        row -> {
+          NodeKey node = new NodeKey(row.getString("run_id"), row.getString("node_id"));
+          attempts
+              .computeIfAbsent(node, ignored -> new ArrayList<>())
+              .add(
+                  new NodeAttempt(
+                      row.getInt("attempt_id"),
+                      row.getString("status"),
+                      row.getString("output"),
+                      row.getString("error"),
+                      instant(row, "started_at"),
+                      instant(row, "finished_at")));
+        },
+        ids);
+    jdbc.query(
+        "SELECT run_id,node_id,status,output,error,duration_ms,attempt_id FROM node_run WHERE run_id IN ("
+            + placeholders
+            + ") ORDER BY run_id,position_index",
+        row -> {
+          NodeKey node = new NodeKey(row.getString("run_id"), row.getString("node_id"));
+          byRun
+              .get(node.run())
+              .add(
+                  new NodeResult(
+                      node.node(),
+                      NodeStatus.valueOf(row.getString("status")),
+                      row.getString("output"),
+                      row.getString("error"),
+                      row.getLong("duration_ms"),
+                      row.getInt("attempt_id"),
+                      attempts.getOrDefault(node, List.of())));
+        },
+        ids);
+    return runs;
   }
 
   private void requireLease(Lease lease) {
