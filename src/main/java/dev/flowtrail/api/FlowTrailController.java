@@ -1,6 +1,8 @@
 package dev.flowtrail.api;
 
+import dev.flowtrail.error.ApiException;
 import dev.flowtrail.service.FlowTrailService;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,12 +37,31 @@ public class FlowTrailController {
   }
 
   @GetMapping("/workflows")
-  public List<Workflow> listWorkflows(@RequestParam(defaultValue = "") String name) {
-    var workflows = service.listWorkflows();
+  public List<Workflow> listWorkflows(
+      @RequestParam(defaultValue = "") String name,
+      @RequestParam(defaultValue = "") String nodeTypes) {
     String query = name.strip().toLowerCase(Locale.ROOT);
-    if (query.isEmpty()) return workflows;
+    var required = EnumSet.noneOf(NodeType.class);
+    if (!nodeTypes.isBlank()) {
+      for (String type : nodeTypes.split(",", -1)) {
+        try {
+          required.add(NodeType.valueOf(type.strip().toUpperCase(Locale.ROOT)));
+        } catch (IllegalArgumentException invalid) {
+          throw ApiException.validation("nodeTypes must contain TEXT, HTTP or LLM");
+        }
+      }
+    }
+    var workflows = service.listWorkflows();
+    if (query.isEmpty() && required.isEmpty()) return workflows;
     return workflows.stream()
         .filter(workflow -> workflow.name().toLowerCase(Locale.ROOT).contains(query))
+        .filter(
+            workflow -> {
+              if (required.isEmpty()) return true;
+              var present = EnumSet.noneOf(NodeType.class);
+              workflow.nodes().forEach(node -> present.add(node.type()));
+              return present.containsAll(required);
+            })
         .toList();
   }
 

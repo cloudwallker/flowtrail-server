@@ -145,3 +145,5 @@ Pause automatic scrolling in the live timeline to read earlier events. Incoming 
 Filter the workflow catalog by passing a case-insensitive name fragment to `GET /api/workflows?name=demo`. Omit the parameter to list every workflow.
 
 Select **仅异常事件** in the event timeline to isolate failures, interruptions, cancellations and manual review among the latest 150 events. The search filter still applies, and the stream keeps advancing.
+
+Find workflows that combine specific node types with `GET /api/workflows?nodeTypes=http,llm&name=demo`. The optional comma-separated list accepts TEXT, HTTP and LLM without case sensitivity. A workflow must contain every requested type. Unknown types and empty list elements return HTTP 400.

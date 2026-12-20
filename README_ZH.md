@@ -143,3 +143,5 @@ MySQL JUnit 设置 `FLOWTRAIL_TEST_MYSQL_URL / USER / PASSWORD`。真实进程�
 调用 `GET /api/workflows?name=demo` 可按工作流名称片段筛选目录，忽略大小写。省略参数时返回全部工作流。
 
 在事件时间线勾选 **仅异常事件**，可在最近 150 条中筛选失败、中断、取消和人工复核事件。可叠加关键词，后台回放和游标照常推进。
+
+用 `GET /api/workflows?nodeTypes=http,llm&name=demo` 可找出名称含 demo 且同时含 HTTP 和 LLM 节点的工作流。类型允许 TEXT、HTTP、LLM，忽略大小写和重复项，逗号分隔列表中的空项或未知类型会返回 HTTP 400。
