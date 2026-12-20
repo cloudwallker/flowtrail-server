@@ -389,20 +389,51 @@ public class RuntimeStore {
         });
   }
 
-  public List<RunEvent> events(String id, long after, int limit) {
+  /** The terminal status and its final event must come from the same statement snapshot. */
+  public record EventPage(RunStatus status, long latestSequence, List<RunEvent> events) {}
+
+  public EventPage eventPage(String id, long after, int limit) {
     return jdbc.query(
-        "SELECT * FROM run_event WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?",
-        (rs, n) ->
-            new RunEvent(
-                id,
-                rs.getString("node_id"),
-                (Integer) rs.getObject("attempt_id"),
-                rs.getLong("seq"),
-                rs.getString("event_type"),
-                read(rs.getString("payload_json"), new TypeReference<Map<String, Object>>() {})),
+        """
+        SELECT r.status, r.event_seq, e.node_id, e.attempt_id, e.seq, e.event_type, e.payload_json
+        FROM workflow_run r
+        LEFT JOIN (
+          SELECT run_id, node_id, attempt_id, seq, event_type, payload_json
+          FROM run_event WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?
+        ) e ON e.run_id=r.id
+        WHERE r.id=? ORDER BY e.seq
+        """,
+        rows -> {
+          // An absent run yields no rows. An empty page still has the left side of the join.
+          if (!rows.next()) throw ApiException.notFound("Run");
+          RunStatus status = RunStatus.valueOf(rows.getString("status"));
+          long latest = rows.getLong("event_seq");
+          List<RunEvent> events = new ArrayList<>();
+          do {
+            long seq = rows.getLong("seq");
+            if (!rows.wasNull()) {
+              events.add(
+                  new RunEvent(
+                      id,
+                      rows.getString("node_id"),
+                      (Integer) rows.getObject("attempt_id"),
+                      seq,
+                      rows.getString("event_type"),
+                      read(
+                          rows.getString("payload_json"),
+                          new TypeReference<Map<String, Object>>() {})));
+            }
+          } while (rows.next());
+          return new EventPage(status, latest, List.copyOf(events));
+        },
         id,
         after,
-        limit);
+        limit,
+        id);
+  }
+
+  public List<RunEvent> events(String id, long after, int limit) {
+    return eventPage(id, after, limit).events();
   }
 
   public ExternalOperation prepare(Lease lease, String nodeId, FrozenRequest request) {

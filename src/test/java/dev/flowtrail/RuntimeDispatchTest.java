@@ -190,7 +190,7 @@ class RuntimeDispatchTest {
       int nodes, int schedule, int history, int detail, int list, int peakConnections) {}
 
   /** Count actual JDBC SELECT preparations without requiring a database query log. */
-  private static class ReadTrace extends DelegatingDataSource {
+  static class ReadTrace extends DelegatingDataSource {
     int queries, historyQueries, open, peak;
 
     ReadTrace(DataSource source) {
