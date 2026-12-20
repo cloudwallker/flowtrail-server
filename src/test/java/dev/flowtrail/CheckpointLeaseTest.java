@@ -179,6 +179,13 @@ class MySqlCheckpointTest {
   }
 
   @Test
+  void mysqlSseReadsUseOnlyEventPages() throws Exception {
+    try (var db = new SingleConnectionDataSource(mysql().getConnection(), true)) {
+      EventReplayTest.verifyReads(db);
+    }
+  }
+
+  @Test
   void mysqlSchedulingAndDetailsHaveBoundedReadCounts() throws Exception {
     try (var db = new SingleConnectionDataSource(mysql().getConnection(), true)) {
       RuntimeDispatchTest.verifyReads(db);

@@ -1,6 +1,6 @@
 # FlowTrail Server
 
-### Recoverable Java workflows with checkpoints and persistent event replay
+### Java workflow service with checkpoints, scheduled retries and resumable event streams
 
 **Run JSON workflows in Java with bounded parallelism, database-timed retries and checkpoint recovery. Inspect node attempts, replay events and reconcile external writes in the local web UI.**
 
@@ -74,6 +74,14 @@ The scheduling snapshot reads committed node outputs and the frozen definition i
 
 Run `mvn -Dtest=RuntimeDispatchTest test` for H2. The MySQL suite repeats the query counts and checks a retry at 249 and 250 ms. For three runs with 30 nodes each, local JDBC measurements went from 32 to 2 SELECTs per scheduling snapshot and 94 to 3 per history page. The measurements count prepared SELECT statements only. Other coordination work and end-to-end latency are outside these counts.
 
+## Event replay and connection limits
+
+`GET /api/runs/{id}/events` validates `after` and `Last-Event-ID` separately and continues past the larger cursor. Each query reads up to 100 events with the run status and latest sequence. Recovery can append events after an old terminal event, so replay follows the current sequence. The history API returns up to 1,000 events per page.
+
+Each subscription uses a Java 21 virtual thread. One instance admits 40 streams and rejects the next with HTTP 429 and `SSE_CAPACITY`. An idle connection to an active run starts with a comment. Heartbeats follow about every two seconds without allocating IDs or writing history. Reconnect with the last processed sequence after the stream closes at about 28 seconds.
+
+Run `mvn -Dtest=EventReplayTest test` for cursor and page boundaries. Replaying 205 committed events on H2 and MySQL took 3 prepared SELECTs, down from 19. This count excludes polling a live run. After packaging, run `python scripts/sse_smoke.py` to verify overflow, idle disconnects and exact event sequences over loopback HTTP.
+
 ## Asynchronous API
 
 ```powershell
@@ -114,7 +122,7 @@ java -jar target/flowtrail-server.jar
 
 ## Documentation and Verification
 
-The scheduling and read changes passed 54 Maven tests, including five on MySQL 8.4.0. A one-connection H2 pool returned the latest 50 out of 51 runs with all 1,500 nodes in order. Five recovery scenarios passed in each of three isolated databases, with two forced Java restarts per round. The model and report endpoints ran locally as test doubles. The lost-reply cases recorded one POST each, including the path that required manual review.
+The scheduling and replay changes passed 60 Maven tests, including six on MySQL 8.4.0. Three loopback trials each admitted 40 SSE clients, rejected client 41 and reclaimed an idle slot. A one-connection H2 pool returned the latest 50 out of 51 runs with all 1,500 nodes in order. Five recovery scenarios passed in each of three isolated databases, with two forced Java restarts per round. The model and report endpoints ran locally as test doubles. The lost-reply cases recorded one POST each, including the path that required manual review.
 
 The complete local 0.2.0 verification passed **48 Maven tests**, 7 web-state regression tests, and 5 report-service HTTP tests. The final JAR passed five recovery scenarios on MySQL, including two that forcibly terminated and restarted the Java process. These cover committed-checkpoint reuse, model-attempt isolation, SSE replay, and external-write reconciliation after a lost response. Environment and results are recorded in the [verification report](docs/verification-0.2.md).
 
