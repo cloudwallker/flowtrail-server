@@ -81,6 +81,8 @@ Run creation returns **202 Accepted + Run** and a `Location` header. Within a wo
 
 ## MySQL and Configuration
 
+Lease acquisition, renewal, takeover scans and retry checks use the same microsecond database clock as the stored deadlines. With a two-second lease starting at 3.875 s, another worker must wait until 5.875 s. The MySQL tests pin the session clock to check both sides of a renewal deadline and a 250 ms retry without relying on sleeps.
+
 The default H2 path is `./data/flowtrail-runtime-v2`; the previous `./data/flowtrail` database is preserved. MySQL tables are managed with Flyway:
 
 ```powershell
@@ -103,6 +105,8 @@ java -jar target/flowtrail-server.jar
 `.env.example` documents configuration and is not loaded automatically by the launchers. Local data, runtime state, and build logs are excluded from version control. The server listens on localhost by default. It currently has no authentication or tenant isolation and accepts trusted workflow definitions.
 
 ## Documentation and Verification
+
+The lease precision change passed 50 Maven tests including four on MySQL 8.4.0. Five recovery scenarios passed in each of three isolated databases, with two forced Java restarts per round. The model and report endpoints ran locally as test doubles. The lost-reply cases recorded one POST each, including the path that required manual review.
 
 The complete local 0.2.0 verification passed **48 Maven tests**, 7 web-state regression tests, and 5 report-service HTTP tests. The final JAR passed five recovery scenarios on MySQL, including two that forcibly terminated and restarted the Java process. These cover committed-checkpoint reuse, model-attempt isolation, SSE replay, and external-write reconciliation after a lost response. Environment and results are recorded in the [verification report](docs/verification-0.2.md).
 

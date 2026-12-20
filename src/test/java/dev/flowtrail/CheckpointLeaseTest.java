@@ -17,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 class CheckpointLeaseTest {
@@ -180,5 +181,52 @@ class MySqlCheckpointTest {
   @Test
   void mysqlEpochFenceAndCheckpointRecovery() throws Exception {
     CheckpointLeaseTest.verifyLease(mysql());
+  }
+
+  @Test
+  void recoveredOwnerGetsTheFullLeaseAcrossSecondBoundaries() throws Exception {
+    // Pin only this connection's clock, including the transactions inside RuntimeStore.
+    try (var db = new SingleConnectionDataSource(mysql().getConnection(), true)) {
+      JdbcTemplate jdbc = new JdbcTemplate(db);
+      RuntimeStore store = new RuntimeStore(jdbc, new ObjectMapper().findAndRegisterModules());
+      jdbc.execute("SET SESSION timestamp = 1700000000");
+      Run run = CheckpointLeaseTest.create(db, store);
+      Lease original = store.claim(run.id(), "original", 2).orElseThrow();
+      assertThat(store.begin(original, "first", "hash")).isOne();
+
+      jdbc.execute("SET SESSION timestamp = 1700000003.875");
+      Lease recovered = store.claim(run.id(), "recovered", 2).orElseThrow();
+      assertThat(store.begin(recovered, "first", "hash")).isEqualTo(2);
+
+      // Only 1.25 s have passed. Truncating the claim time makes this look like 2 s.
+      jdbc.execute("SET SESSION timestamp = 1700000005.125");
+      assertThat(store.candidates()).doesNotContain(run.id());
+      assertThat(store.claim(run.id(), "early", 2)).isEmpty();
+      store.renew(recovered, 2);
+
+      jdbc.execute("SET SESSION timestamp = 1700000007.124");
+      assertThat(store.claim(run.id(), "early", 2)).isEmpty();
+      jdbc.execute("SET SESSION timestamp = 1700000007.125");
+      assertThat(store.candidates()).contains(run.id());
+      assertThatThrownBy(() -> store.renew(recovered, 2)).isInstanceOf(StaleLeaseException.class);
+      assertThat(store.claim(run.id(), "next", 2)).isPresent();
+    }
+  }
+
+  @Test
+  void retryBecomesRunnableAtItsFractionalDeadline() throws Exception {
+    try (var db = new SingleConnectionDataSource(mysql().getConnection(), true)) {
+      JdbcTemplate jdbc = new JdbcTemplate(db);
+      RuntimeStore store = new RuntimeStore(jdbc, new ObjectMapper().findAndRegisterModules());
+      jdbc.execute("SET SESSION timestamp = 1700000000.875");
+      Run run = CheckpointLeaseTest.create(db, store);
+      Lease lease = store.claim(run.id(), "owner", 5).orElseThrow();
+      int attempt = store.begin(lease, "first", "hash");
+      store.complete(lease, "first", attempt, NodeStatus.PENDING, null, "retry", 0, 250);
+      jdbc.execute("SET SESSION timestamp = 1700000001.124");
+      assertThat(store.begin(lease, "first", "hash")).isZero();
+      jdbc.execute("SET SESSION timestamp = 1700000001.125");
+      assertThat(store.begin(lease, "first", "hash")).isEqualTo(2);
+    }
   }
 }

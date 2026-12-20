@@ -118,7 +118,7 @@ public class RuntimeStore {
 
   public List<String> candidates() {
     return jdbc.queryForList(
-        "SELECT id FROM workflow_run WHERE status='QUEUED' OR (status='RUNNING' AND lease_until<=CURRENT_TIMESTAMP) ORDER BY started_at LIMIT 64",
+        "SELECT id FROM workflow_run WHERE status='QUEUED' OR (status='RUNNING' AND lease_until<=CURRENT_TIMESTAMP(6)) ORDER BY started_at LIMIT 64",
         String.class);
   }
 
@@ -191,7 +191,7 @@ public class RuntimeStore {
               > 0) return 0;
           int changed =
               jdbc.update(
-                  "UPDATE node_run SET status='RUNNING',attempt_id=attempt_id+1,error=NULL,ready_at=NULL WHERE run_id=? AND node_id=? AND status='PENDING' AND (ready_at IS NULL OR ready_at<=CURRENT_TIMESTAMP)",
+                  "UPDATE node_run SET status='RUNNING',attempt_id=attempt_id+1,error=NULL,ready_at=NULL WHERE run_id=? AND node_id=? AND status='PENDING' AND (ready_at IS NULL OR ready_at<=CURRENT_TIMESTAMP(6))",
                   lease.runId(),
                   nodeId);
           if (changed == 0) return 0;
@@ -512,7 +512,8 @@ public class RuntimeStore {
   }
 
   public Instant now() {
-    return jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", Timestamp.class).toInstant();
+    // Match lease_until and ready_at. MySQL's default precision discards fractional seconds.
+    return jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", Timestamp.class).toInstant();
   }
 
   private static Timestamp stamp(Instant value) {
