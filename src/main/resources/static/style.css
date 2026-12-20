@@ -76,4 +76,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 #review-confirm:disabled { cursor: not-allowed; }
 #receipt-status.invalid { color: #963c28; }
 #review-history { max-height: 310px; overflow: auto; }
+#receipt-deliveries { margin: 14px 0; }
+#receipt-deliveries .item { border-left: 4px solid #9aa6ad; background: #f6f9f8; overflow-wrap: anywhere; }
+#receipt-deliveries .waiting { border-color: #c48313; background: #fff7e9; }
+#receipt-deliveries .received { border-color: #397dc1; background: #eaf3ff; }
+#receipt-deliveries .applied { border-color: #11775b; background: #e8f6ef; }
+#receipt-deliveries .conflict { border-color: #b64423; background: #fff2ed; }
 @media (max-width: 760px) { .review-grid { grid-template-columns: 1fr; gap: 0; } }

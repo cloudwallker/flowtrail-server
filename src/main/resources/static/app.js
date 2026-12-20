@@ -122,17 +122,60 @@ function previewReceipt() {
   preview.hidden = false;
   $('review-confirm').disabled = !!active.submittingReview || !$('reviewer').value.trim();
 }
+function showDeliveries(reviews) {
+  const list = $('receipt-deliveries');
+  list.replaceChildren();
+  list.hidden = !reviews.deliveries?.length;
+  const states = {
+    WAITING: '下游返回 202，任务已接单，仍需最终签名回执。',
+    RECEIVED: '签名回执已保存，等待运行进入可确认状态。',
+    APPLIED: '签名回执已生效，节点使用下游的最终结果。',
+    MANUAL: '人工复核已确认，后续同一回执无需重复提交。',
+    HTTP_CONFIRMED: '下游直接确认成功，提前收到的回执与响应一致。',
+    CONFLICT: '回执与下游响应冲突，停止自动处理，请人工核查。'
+  };
+  for (const delivery of reviews.deliveries || []) {
+    const card = element('div', null, 'item ' + delivery.state.toLowerCase());
+    card.append(element('strong', delivery.nodeId + ' · ' + (states[delivery.state] || delivery.state)));
+    const label = delivery.receiptId ? '回执 ' + delivery.receiptId : '等待收件';
+    card.append(element('div', label + ' · ' + new Date(delivery.updatedAt).toLocaleString(), 'meta'));
+    list.append(card);
+  }
+}
+// MANUAL_REVIEW closes SSE. Probe the cursor only while a verified callback could resume this run.
+function followReceipts(monitor) {
+  clearTimeout(monitor.inboxTimer);
+  if (active !== monitor || !monitor.reviews?.inboxEnabled || !monitor.reviews.pending.length) return;
+  monitor.inboxTimer = setTimeout(async () => {
+    try {
+      if (document.hidden || monitor.submittingReview) return;
+      const cursor = monitor.state.cursor;
+      const tail = await api('/api/runs/' + encodeURIComponent(monitor.runId) + '/events/history?after=' + cursor);
+      if (active !== monitor || !tail.length || monitor.state.cursor !== cursor) return;
+      monitor.reviewLoaded = false;
+      await refreshRun(monitor);
+      if (active === monitor) connect(monitor);
+    } catch {
+      if (active === monitor) $('connection').textContent = '暂时无法查询回执，稍后自动重试';
+    } finally {
+      if (active === monitor) followReceipts(monitor);
+    }
+  }, 2000);
+}
 async function loadReviews(monitor) {
   const version = ++monitor.reviewVersion;
   const reviews = await api('/api/runs/' + encodeURIComponent(monitor.runId) + '/reviews');
   if (active !== monitor || version !== monitor.reviewVersion) return;
   monitor.reviews = reviews;
   const { enabled, pending, audit } = reviews;
-  $('review-panel').hidden = !pending.length && !audit.length;
+  $('review-panel').hidden = !pending.length && !audit.length && !reviews.deliveries?.length;
   $('review-form').hidden = !enabled || !pending.length;
   $('review-info').textContent = !pending.length ? '此运行暂无待复核写入。' : !enabled
     ? '未配置信任公钥，无法确认回执。请联系本地服务维护人。'
+    : reviews.inboxEnabled ? '签名回执收件箱已启用。收到有效回执后将自动核验并更新此页，也可在下方人工复核。'
     : '有 ' + pending.length + ' 笔写入结果待核查。全部确认且没有其他失败后，工作流会继续执行。';
+  showDeliveries(reviews);
+  followReceipts(monitor);
   const nodes = $('review-node');
   const selected = nodes.value;
   nodes.replaceChildren();
@@ -148,10 +191,12 @@ async function loadReviews(monitor) {
   history.replaceChildren();
   for (const entry of audit) {
     const card = element('details', null, 'item');
-    const decision = entry.type === 'REVIEW_CONFIRMED' ? '已确认' : '冲突，未生效';
+    const decision = entry.type !== 'REVIEW_CONFIRMED' ? '冲突，未生效'
+      : entry.details.source === 'INBOX' ? '签名回执自动确认' : '已确认';
     card.append(element('summary', '#' + entry.seq + ' · ' + entry.nodeId + ' · ' + decision
       + ' · ' + entry.details.reviewer + ' · ' + new Date(entry.createdAt).toLocaleString()));
-    card.append(element('pre', JSON.stringify(entry.details, null, 2)));
+    const { signature, ...summary } = entry.details;
+    card.append(element('pre', JSON.stringify(summary, null, 2)));
     history.append(card);
   }
 }
@@ -192,7 +237,8 @@ function showRun(run) {
     const card = element('div', null, 'item'); const head = element('div', null, 'item-head');
     head.append(element('span', result.id, 'item-title'), badge(result.status)); card.append(head);
     card.append(element('div', (result.durationMs ?? 0) + ' ms' + (result.attemptId != null ? ' · attempt ' + result.attemptId : ''), 'meta'));
-    card.append(element('pre', result.error || result.output || (result.status === 'SKIPPED' ? '前序失败，未执行' : '等待节点输出')));
+    const skipped = run.status === 'MANUAL_REVIEW' ? '待核查完成后再判断能否执行' : '前序失败，未执行';
+    card.append(element('pre', result.error || result.output || (result.status === 'SKIPPED' ? skipped : '等待节点输出')));
     if (Array.isArray(result.attempts) && result.attempts.length) {
       const details = element('details'); details.append(element('summary', '查看 ' + result.attempts.length + ' 次尝试'));
       for (const attempt of result.attempts) details.append(element('pre', JSON.stringify(attempt, null, 2)));
@@ -237,7 +283,7 @@ function showEvents(state) {
 }
 function stopMonitor() {
   generation++;
-  if (active) { active.source?.close(); clearTimeout(active.retry); clearInterval(active.poll); }
+  if (active) { active.source?.close(); clearTimeout(active.retry); clearInterval(active.poll); clearTimeout(active.inboxTimer); }
   active = null;
   $('review-panel').hidden = true;
   $('review-receipt').value = '';
@@ -253,7 +299,7 @@ async function refreshRun(monitor) {
     clearInterval(monitor.poll);
     if (!monitor.reviewLoaded && (run.status === 'MANUAL_REVIEW'
       || run.nodes?.some(node => node.attempts?.some(a => a.status === 'MANUAL_REVIEW' || a.status === 'INTERRUPTED'))
-      || monitor.state.events.some(e => e.type.startsWith('REVIEW_')))) {
+      || monitor.state.events.some(e => e.type.startsWith('REVIEW_') || e.type.startsWith('RECEIPT_')))) {
       monitor.reviewLoaded = true;
       try { await Promise.all([loadReviews(monitor), refreshInbox()]); }
       catch (error) { monitor.reviewLoaded = false; throw error; }
@@ -273,7 +319,7 @@ function connect(monitor) {
     try {
       const value = JSON.parse(event.data);
       if (!acceptEvent(monitor.state, value)) return;
-      if (value.type.startsWith('REVIEW_') || value.type === 'RUN_QUEUED') monitor.reviewLoaded = false;
+      if (value.type.startsWith('REVIEW_') || value.type.startsWith('RECEIPT_') || value.type === 'RUN_QUEUED') monitor.reviewLoaded = false;
       showEvents(monitor.state);
       if (value.type !== 'LLM_DELTA') refreshRun(monitor).catch(error => notice(error.message, true));
     } catch (error) {

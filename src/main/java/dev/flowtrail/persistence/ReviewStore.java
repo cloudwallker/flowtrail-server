@@ -18,14 +18,20 @@ public class ReviewStore {
   private final JdbcTemplate jdbc;
   private final RuntimeStore store;
   private final ReceiptVerifier verifier;
+  private final ReceiptInbox inbox;
   private final ObjectMapper mapper;
 
   ReviewStore(
-      JdbcTemplate jdbc, RuntimeStore store, ReceiptVerifier verifier, ObjectMapper mapper) {
+      JdbcTemplate jdbc,
+      RuntimeStore store,
+      ReceiptVerifier verifier,
+      ObjectMapper mapper,
+      ReceiptInbox inbox) {
     this.jdbc = jdbc;
     this.store = store;
     this.verifier = verifier;
     this.mapper = mapper;
+    this.inbox = inbox;
   }
 
   // One extra row indicates whether another page is available.
@@ -83,25 +89,53 @@ public class ReviewStore {
               }
             },
             id);
-    return new ReviewQueue(verifier.enabled(), pending, audit);
+    return new ReviewQueue(
+        verifier.enabled(), pending, audit, inbox.enabled(), inbox.deliveries(id));
   }
 
   @Transactional
   public Optional<Run> confirm(String id, String node, ReviewRequest request) {
+    String signer = verifier.verify(request.receipt());
+    return applyLocked(id, node, request, signer, inbox.lockRun(id), false);
+  }
+
+  @Transactional
+  public void consume(String id, String node) {
+    // A candidate from the unlocked scan may have been applied by another instance.
+    String state = inbox.lockRun(id);
+    if (!state.equals("MANUAL_REVIEW")) return;
+    inbox
+        .buffered(id, node)
+        .ifPresent(
+            receipt -> {
+              if (applyLocked(
+                      id,
+                      node,
+                      new ReviewRequest("downstream", receipt),
+                      verifier.fingerprint(),
+                      state,
+                      true)
+                  .isEmpty()) {
+                throw RuntimeStore.conflict("Receipt is no longer applicable");
+              }
+            });
+  }
+
+  private Optional<Run> applyLocked(
+      String id,
+      String node,
+      ReviewRequest request,
+      String signer,
+      String state,
+      boolean automatic) {
     ReviewRequest.Receipt receipt = request.receipt();
-    String signer = verifier.verify(receipt);
-    // Serialize with resume, claim and all worker updates, including on another instance.
-    String state =
-        jdbc
-            .queryForList("SELECT status FROM workflow_run WHERE id=? FOR UPDATE", String.class, id)
-            .stream()
-            .findFirst()
-            .orElseThrow(() -> ApiException.notFound("Run"));
     ExternalOperation operation =
         store.operation(id, node).orElseThrow(() -> ApiException.notFound("External operation"));
     if (!operation.key().equals(id + ":" + node)) throw ApiException.notFound("External operation");
     Map<String, Object> details =
         Map.of(
+            "source",
+            automatic ? "INBOX" : "MANUAL",
             "reviewer",
             request.reviewer(),
             "receiptId",
@@ -121,6 +155,7 @@ public class ReviewStore {
         || !operation.state().equals("UNKNOWN")
         || !receipt.operationKey().equals(operation.key())
         || !receipt.requestHash().equals(operation.requestHash())
+        || !inbox.compatible(id, node, receipt)
         || !isPending(id, node)) {
       store.eventLocked(id, node, null, "REVIEW_CONFLICT", details);
       return Optional.empty();
@@ -145,6 +180,7 @@ public class ReviewStore {
             id,
             node);
     if (changed != 1 || finalized != 1) throw RuntimeStore.conflict("Review state changed");
+    inbox.finishLocked(id, node, automatic, receipt, signer);
     // The original attempt really ended in MANUAL_REVIEW or INTERRUPTED. Preserve its history.
     store.eventLocked(id, node, null, "REVIEW_CONFIRMED", details);
     store.eventLocked(id, node, null, "EXTERNAL_CONFIRMED", Map.of("reviewed", true));

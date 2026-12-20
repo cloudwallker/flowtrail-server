@@ -18,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -33,6 +34,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class HttpTransport {
   private static final int MAX_RESPONSE_BYTES = 256 * 1024;
+  private static final HttpResult ACCEPTED = new HttpResult(202, "");
 
   private final WorkflowValidator validator;
   private final ReferenceResolver resolver;
@@ -78,7 +80,7 @@ public class HttpTransport {
                 headers.put(
                     resolver.resolve(name, inputs, nodeOutputs),
                     resolver.resolve(value, inputs, nodeOutputs)));
-    HttpResult result = exchange(node.method(), url, body, headers, node.timeoutMs());
+    HttpResult result = exchange(node.method(), url, body, headers, node.timeoutMs(), false);
     if (result.status() < 200 || result.status() >= 300) {
       throw new HttpFailure(
           "HTTP status " + result.status(), result.status() == 429 || result.status() >= 500);
@@ -86,8 +88,19 @@ public class HttpTransport {
     return result.body();
   }
 
-  public HttpResult exchange(
+  // A POST or its by-key lookup may prove acceptance before any final result exists.
+  HttpResult exchangeWrite(
       String method, String url, String body, Map<String, String> headers, int timeout) {
+    return exchange(method, url, body, headers, timeout, true);
+  }
+
+  private HttpResult exchange(
+      String method,
+      String url,
+      String body,
+      Map<String, String> headers,
+      int timeout,
+      boolean writeProtocol) {
     validator.validateResolvedUrl(url);
     NodeDefinition node =
         new NodeDefinition(
@@ -102,22 +115,26 @@ public class HttpTransport {
             timeout);
     HttpUriRequestBase request = buildRequest(node, url, body, headers);
     AtomicReference<InputStream> responseStream = new AtomicReference<>();
-    Future<HttpResult> future = executor.submit(() -> sendAndRead(request, responseStream));
+    AtomicBoolean accepted = new AtomicBoolean();
+    Future<HttpResult> future =
+        executor.submit(() -> sendAndRead(request, responseStream, accepted, writeProtocol));
     try {
-      HttpResult result = future.get(node.timeoutMs(), TimeUnit.MILLISECONDS);
-      return result;
+      return future.get(node.timeoutMs(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException exception) {
       request.cancel();
       closeQuietly(responseStream.get());
       future.cancel(true);
+      if (accepted.get()) return ACCEPTED;
       throw new HttpFailure("HTTP request timed out", true);
     } catch (InterruptedException exception) {
       request.cancel();
       closeQuietly(responseStream.get());
       future.cancel(true);
       Thread.currentThread().interrupt();
+      if (accepted.get()) return ACCEPTED;
       throw new NodeExecutionException("HTTP request was interrupted");
     } catch (ExecutionException exception) {
+      if (accepted.get()) return ACCEPTED;
       Throwable cause = exception.getCause();
       if (cause instanceof NodeExecutionException nodeFailure) {
         throw nodeFailure;
@@ -152,11 +169,22 @@ public class HttpTransport {
   }
 
   private HttpResult sendAndRead(
-      HttpUriRequestBase request, AtomicReference<InputStream> responseStream) {
+      HttpUriRequestBase request,
+      AtomicReference<InputStream> responseStream,
+      AtomicBoolean accepted,
+      boolean writeProtocol) {
     try {
       return httpClient.execute(
           request,
           response -> {
+            if (writeProtocol && response.getCode() == 202) {
+              // The status line settles acceptance. A broken or slow body must not cause a resend.
+              // Abort the connection before HttpClient tries to drain an unbounded entity.
+              accepted.set(true);
+              request.cancel();
+              response.setEntity(null);
+              return ACCEPTED;
+            }
             HttpEntity entity = response.getEntity();
             if (entity == null) {
               return new HttpResult(response.getCode(), "");

@@ -38,6 +38,10 @@ final class ReceiptVerifier {
     return key != null;
   }
 
+  String fingerprint() {
+    return fingerprint;
+  }
+
   String verify(Receipt receipt) {
     if (!enabled())
       throw new ApiException(

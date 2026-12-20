@@ -1,6 +1,7 @@
 package dev.flowtrail.api;
 
 import dev.flowtrail.error.ApiException;
+import dev.flowtrail.persistence.ReceiptInbox;
 import dev.flowtrail.persistence.ReviewStore;
 import dev.flowtrail.persistence.RuntimeStore;
 import jakarta.validation.Valid;
@@ -12,9 +13,20 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 public class ReviewController {
   private final ReviewStore reviews;
+  private final ReceiptInbox inbox;
 
-  public ReviewController(ReviewStore reviews) {
+  public ReviewController(ReviewStore reviews, ReceiptInbox inbox) {
     this.reviews = reviews;
+    this.inbox = inbox;
+  }
+
+  @PostMapping("/runs/{runId}/receipts/{nodeId}")
+  public ResponseEntity<ReceiptInbox.Acknowledgment> receive(
+      @PathVariable String runId,
+      @PathVariable String nodeId,
+      @RequestBody @Valid ReviewRequest.Receipt receipt) {
+    var ack = inbox.receive(runId, nodeId, receipt);
+    return ResponseEntity.status(ack.duplicate() ? 200 : 202).body(ack);
   }
 
   @GetMapping("/reviews/pending")

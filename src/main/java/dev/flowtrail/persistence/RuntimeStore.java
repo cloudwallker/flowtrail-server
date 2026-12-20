@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.flowtrail.api.*;
 import dev.flowtrail.error.ApiException;
 import dev.flowtrail.events.RunEvent;
+import dev.flowtrail.execution.ManualReviewException;
 import dev.flowtrail.execution.ModelSnapshot;
 import dev.flowtrail.runtime.*;
 import java.nio.charset.StandardCharsets;
@@ -14,10 +15,12 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
@@ -25,13 +28,16 @@ public class RuntimeStore {
   private final JdbcTemplate jdbc;
   private final ObjectMapper mapper;
   private final TransactionTemplate tx;
+  private final TransactionTemplate reads;
 
   public RuntimeStore(JdbcTemplate jdbc, ObjectMapper mapper) {
     this.jdbc = jdbc;
     this.mapper = mapper;
-    this.tx =
-        new TransactionTemplate(
-            new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+    var manager = new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource()));
+    this.tx = new TransactionTemplate(manager);
+    this.reads = new TransactionTemplate(manager);
+    this.reads.setReadOnly(true);
+    this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
   }
 
   public Run create(
@@ -91,29 +97,39 @@ public class RuntimeStore {
         });
   }
 
+  // Nested row mappers must reuse the outer connection. REQUIRED joins create/resume/review
+  // transactions (including self-calls). Standalone reads use a non-locking snapshot.
   public Optional<Run> find(String id) {
-    return jdbc.query("SELECT * FROM workflow_run WHERE id=?", (rs, n) -> mapRun(rs), id).stream()
-        .findFirst();
+    return reads.execute(
+        status ->
+            jdbc.query("SELECT * FROM workflow_run WHERE id=?", (rs, n) -> mapRun(rs), id).stream()
+                .findFirst());
   }
 
   public List<Run> list(String workflowId) {
-    return jdbc.query(
-        "SELECT * FROM workflow_run WHERE workflow_id=? ORDER BY started_at DESC,id DESC LIMIT 50",
-        (rs, n) -> mapRun(rs),
-        workflowId);
+    return reads.execute(
+        status ->
+            jdbc.query(
+                "SELECT * FROM workflow_run WHERE workflow_id=? ORDER BY started_at DESC,id DESC LIMIT 50",
+                (rs, n) -> mapRun(rs),
+                workflowId));
   }
 
   public RunSnapshot snapshot(String id) {
-    return jdbc.queryForObject(
-        "SELECT * FROM workflow_run WHERE id=?",
-        (rs, n) ->
-            new RunSnapshot(
-                mapRun(rs),
-                read(rs.getString("snapshot_json"), new TypeReference<List<NodeDefinition>>() {}),
-                read(
-                    rs.getString("models_json"),
-                    new TypeReference<Map<String, ModelSnapshot>>() {})),
-        id);
+    return reads.execute(
+        status ->
+            jdbc.queryForObject(
+                "SELECT * FROM workflow_run WHERE id=?",
+                (rs, n) ->
+                    new RunSnapshot(
+                        mapRun(rs),
+                        read(
+                            rs.getString("snapshot_json"),
+                            new TypeReference<List<NodeDefinition>>() {}),
+                        read(
+                            rs.getString("models_json"),
+                            new TypeReference<Map<String, ModelSnapshot>>() {})),
+                id));
   }
 
   public List<String> candidates() {
@@ -425,20 +441,90 @@ public class RuntimeStore {
         .findFirst();
   }
 
+  // The callback can be committed before the POST's 202 reaches this worker.
+  public void awaitReceipt(Lease lease, String nodeId) {
+    try {
+      tx.executeWithoutResult(
+          status -> {
+            markAccepted(lease, nodeId);
+            eventLocked(
+                lease.runId(), nodeId, null, "EXTERNAL_ACCEPTED", Map.of("httpStatus", 202));
+          });
+    } catch (DataAccessException failedAudit) {
+      // An event insert may have rolled back the fence. Restore it under a fresh lease check
+      // and surface the failure in the attempt's MANUAL_REVIEW event.
+      tx.executeWithoutResult(status -> markAccepted(lease, nodeId));
+      throw new ManualReviewException(
+          "HTTP 202 accepted. Acceptance event failed. Check the receipt.");
+    }
+  }
+
+  private void markAccepted(Lease lease, String nodeId) {
+    requireLease(lease);
+    if (!hasInbox(lease.runId(), nodeId)) {
+      jdbc.update(
+          "INSERT INTO receipt_inbox(run_id,node_id,state,updated_at) VALUES(?,?,'WAITING',?)",
+          lease.runId(),
+          nodeId,
+          stamp(now()));
+    }
+  }
+
+  private boolean hasInbox(String id, String node) {
+    return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM receipt_inbox WHERE run_id=? AND node_id=?",
+            Integer.class,
+            id,
+            node)
+        != 0;
+  }
+
   public void operationState(
       Lease lease, String nodeId, String state, String response, boolean checked) {
-    tx.executeWithoutResult(
-        status -> {
-          requireLease(lease);
-          jdbc.update(
-              "UPDATE external_operation SET state=?,response=?,checks=checks+? WHERE run_id=? AND node_id=?",
-              state,
-              response,
-              checked ? 1 : 0,
-              lease.runId(),
-              nodeId);
-          eventLocked(lease.runId(), nodeId, null, "EXTERNAL_" + state, Map.of("checked", checked));
-        });
+    boolean conflict =
+        tx.execute(
+            status -> {
+              requireLease(lease);
+              // Recheck under the same row lock used by receipt admission. This covers
+              // explicit resume, owner takeover, and a callback racing a lookup.
+              if (state.equals("UNKNOWN") && hasInbox(lease.runId(), nodeId))
+                throw new ManualReviewException("Waiting for a verified final receipt");
+              if (state.equals("CONFIRMED") || state.equals("DECLINED")) {
+                // A synchronous final response must not leave an early callback active.
+                if (jdbc.update(
+                        """
+                    UPDATE receipt_inbox SET state='CONFLICT',updated_at=?
+                    WHERE run_id=? AND node_id=? AND state='RECEIVED'
+                    AND (?='DECLINED' OR response_hash<>?)
+                    """,
+                        stamp(now()),
+                        lease.runId(),
+                        nodeId,
+                        state,
+                        response == null ? null : digest(response))
+                    > 0) {
+                  eventLocked(lease.runId(), nodeId, null, "RECEIPT_CONFLICT", Map.of());
+                  return true;
+                }
+                jdbc.update(
+                    "UPDATE receipt_inbox SET state='HTTP_CONFIRMED',receipt_json=NULL,updated_at=? WHERE run_id=? AND node_id=? AND state='RECEIVED'",
+                    stamp(now()),
+                    lease.runId(),
+                    nodeId);
+              }
+              jdbc.update(
+                  "UPDATE external_operation SET state=?,response=?,checks=checks+? WHERE run_id=? AND node_id=?",
+                  state,
+                  response,
+                  checked ? 1 : 0,
+                  lease.runId(),
+                  nodeId);
+              eventLocked(
+                  lease.runId(), nodeId, null, "EXTERNAL_" + state, Map.of("checked", checked));
+              return false;
+            });
+    if (conflict)
+      throw new ManualReviewException("Synchronous result conflicts with signed receipt");
   }
 
   private Run mapRun(ResultSet rs) throws SQLException {

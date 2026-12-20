@@ -66,11 +66,12 @@ public class HttpNodeExecutor implements NodeExecutor {
     HttpTransport.HttpResult response;
     try {
       response =
-          transport.exchange(
+          transport.exchangeWrite(
               request.method(), request.url(), request.body(), headers, request.timeoutMs());
     } catch (NodeExecutionException failure) {
       return reconcile(node, context, store.operation(context.runId(), node.id()).orElseThrow());
     }
+    if (response.status() == 202) throw accepted(node, context);
     if (response.status() >= 200 && response.status() < 300) {
       store.operationState(context.lease(), node.id(), "CONFIRMED", response.body(), false);
       return response.body();
@@ -97,7 +98,7 @@ public class HttpNodeExecutor implements NodeExecutor {
     HttpTransport.HttpResult result;
     try {
       result =
-          transport.exchange(
+          transport.exchangeWrite(
               "GET",
               frozen
                   .lookupUrl()
@@ -108,6 +109,7 @@ public class HttpNodeExecutor implements NodeExecutor {
     } catch (NodeExecutionException failure) {
       throw new ManualReviewException("External write lookup failed; manual review required");
     }
+    if (result.status() == 202) throw accepted(node, context);
     if (result.status() == 200) {
       store.operationState(context.lease(), node.id(), "CONFIRMED", result.body(), false);
       return result.body();
@@ -115,6 +117,12 @@ public class HttpNodeExecutor implements NodeExecutor {
     if (result.status() == 404)
       return send(node, context, store.operation(context.runId(), node.id()).orElseThrow());
     throw new ManualReviewException("External write lookup did not prove success or absence");
+  }
+
+  private ManualReviewException accepted(NodeDefinition node, ExecutionContext context) {
+    store.awaitReceipt(context.lease(), node.id());
+    return new ManualReviewException(
+        "HTTP 202 accepted the job. A verified final receipt is still required.");
   }
 
   private String resolve(String value, ExecutionContext context) {

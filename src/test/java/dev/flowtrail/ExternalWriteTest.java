@@ -15,6 +15,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
@@ -74,6 +76,80 @@ class ExternalWriteTest {
       var operation = store.operation(result.id(), "save").orElseThrow();
       assertThat(operation.state()).isEqualTo("CONFIRMED");
       assertThat(reports).containsKey(operation.key());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void acceptedHeadersFenceResendEvenWhenBodyIsOversizedOrTruncated(boolean truncate)
+      throws Exception {
+    var writes = new AtomicInteger();
+    var lookups = new AtomicInteger();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/reports",
+        exchange -> {
+          try (exchange) {
+            exchange.getRequestBody().readAllBytes();
+            writes.incrementAndGet();
+            int size = 256 * 1024 + 1;
+            exchange.sendResponseHeaders(202, size);
+            exchange.getResponseBody().write(new byte[truncate ? 1 : size]);
+          }
+        });
+    server.createContext(
+        "/lookup/",
+        exchange -> {
+          try (exchange) {
+            lookups.incrementAndGet();
+            exchange.sendResponseHeaders(404, -1);
+          }
+        });
+    server.start();
+    try {
+      String base = "http://127.0.0.1:" + server.getAddress().getPort();
+      Run result =
+          await(start(base + "/reports", new IdempotencyPolicy(true, base + "/lookup/{key}")).id());
+      assertThat(writes).hasValue(1);
+      assertThat(lookups).hasValue(0);
+      assertThat(result.status()).isEqualTo(RunStatus.MANUAL_REVIEW);
+      assertThat(reviews.list(result.id()).deliveries().getFirst().state()).isEqualTo("WAITING");
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void acceptedLookupPreventsASecondLookupAndWriteOnResume() throws Exception {
+    var writes = new AtomicInteger();
+    var lookups = new AtomicInteger();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/reports",
+        exchange -> {
+          writes.incrementAndGet();
+          exchange.close();
+        });
+    server.createContext(
+        "/lookup/",
+        exchange -> {
+          try (exchange) {
+            exchange.sendResponseHeaders(lookups.incrementAndGet() == 1 ? 202 : 404, -1);
+          }
+        });
+    server.start();
+    try {
+      String base = "http://127.0.0.1:" + server.getAddress().getPort();
+      Run result =
+          await(start(base + "/reports", new IdempotencyPolicy(true, base + "/lookup/{key}")).id());
+      assertThat(result.status()).isEqualTo(RunStatus.MANUAL_REVIEW);
+      service.resume(result.id());
+      assertThat(await(result.id()).status()).isEqualTo(RunStatus.MANUAL_REVIEW);
+      assertThat(writes).hasValue(1);
+      assertThat(lookups).hasValue(1);
+      assertThat(reviews.list(result.id()).deliveries().getFirst().state()).isEqualTo("WAITING");
     } finally {
       server.stop(0);
     }

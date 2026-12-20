@@ -56,6 +56,19 @@ class ReviewStoreTest {
   }
 
   @Test
+  void publicKeyAloneDoesNotOptInToAutomaticDelivery() throws Exception {
+    String id = stalled(false);
+    var request = valid(id, "desk");
+    mvc.perform(
+            post("/api/runs/{id}/receipts/save", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsBytes(request.receipt())))
+        .andExpect(status().isServiceUnavailable());
+    assertStalled(id);
+    assertThat(reviews.list(id).deliveries()).isEmpty();
+  }
+
+  @Test
   void missingForgeryWrongHashAndCrossRunReceiptsCannotReleaseSuccessor() throws Exception {
     String id = stalled(false);
     var pending = reviews.list(id).pending().getFirst();

@@ -73,10 +73,11 @@ def read_events(base, run_id, after=0, limit=None):
 
 
 class Service:
-    def __init__(self, directory, mysql, review_public_key=None):
+    def __init__(self, directory, mysql, review_public_key=None, *, receipt_inbox=False):
         self.directory = directory
         self.mysql = mysql
         self.review_public_key = review_public_key
+        self.receipt_inbox = receipt_inbox
         self.log = None
         self.process = None
         with socket.socket() as sock:
@@ -93,6 +94,7 @@ class Service:
                 env.pop(key)
         if self.review_public_key:
             env["FLOWTRAIL_REVIEW_PUBLIC_KEY"] = self.review_public_key
+        env["FLOWTRAIL_RECEIPTS_ENABLED"] = str(self.receipt_inbox).lower()
         args = [self.java, "-Xmx256m", "-XX:ActiveProcessorCount=2", "-Dfile.encoding=UTF-8", "-jar", str(self.directory / "server.jar"),
                 "--server.address=127.0.0.1", "--server.port=" + str(self.port), "--flowtrail.runtime.lease-seconds=2"]
         if self.mysql:

@@ -2,13 +2,13 @@
 
 ### Recoverable Java workflows with checkpoints and persistent event replay
 
-**Run JSON workflows with Java, inspect parallel execution and replay committed events. When a report was saved but its response was lost, verify a signed receipt and continue without sending the write again.**
+**Run JSON workflows with Java, inspect parallel execution and replay committed events. If a report service accepts a job with HTTP 202 or loses the final response, use a signed receipt to release the next step.**
 
-用 Java 编排 JSON 工作流并回放持久化事件。报告已保存但回执丢失时，可核验签名回执，继续执行后继节点，避免重复写入。
+用 Java 编排 JSON 工作流并回放持久化事件。报告服务返回 HTTP 202 接单或丢失最终响应时，工作流可等待签名回执，确认写入后再执行后继节点。
 
 English | [中文](README_ZH.md)
 
-[Quick Start](#quick-start) · [Receipt review](#receipt-review) · [Report Demo](#report-demo) · [Features](#features) · [Documentation and Verification](#documentation-and-verification)
+[Quick Start](#quick-start) · [Asynchronous reports](#asynchronous-reports) · [Receipt review](#receipt-review) · [Report Demo](#report-demo) · [Features](#features) · [Documentation and Verification](#documentation-and-verification)
 
 <img src="docs/images/monitor-result.jpg" alt="Actual web execution: successful mock summary, node attempt, and caught-up events" width="320">
 
@@ -28,6 +28,48 @@ java -jar target/flowtrail-server.jar
 Open **http://127.0.0.1:18081**. The default file-backed H2 database supports offline text workflows and explicitly labeled mock templates. Stream a summary without running additional services.
 
 On Windows, use `start.bat` or `bin/start.ps1`; on Linux/macOS, use `sh bin/start.sh`. Launchers prefer `JAVA_HOME` and set the project working directory. The build creates `target/flowtrail-server-dist.zip`; the extracted package requires only JDK 21+. Run `start.bat -Check` to check the environment.
+
+## Asynchronous reports
+
+A report service can accept a job before it saves the report. FlowTrail treats HTTP 202 from the POST or its by-key lookup as acceptance. It parks the write in `MANUAL_REVIEW`, releases the worker and leaves successors untouched. A normal synchronous 200 still supplies the output directly.
+
+### Try a delayed callback
+
+Build the JAR, then run this demo with Python 3.10+ and `cryptography`. The script starts its own loopback services, temporary H2 database and ephemeral issuer.
+
+```sh
+python scripts/receipt_smoke.py --interactive
+```
+
+1. Open the printed URL. The downstream SQLite table has zero reports. The `save` node shows `WAITING` and `publish` has no attempts.
+2. Press Enter in the terminal. The peer saves the report, tests a tampered callback and sends the authentic receipt twice. The page follows the event cursor and updates automatically. Check that `publish` used the final `SAVED` response once.
+3. Press Enter again to stop the temporary services.
+
+<img src="docs/images/receipt-confirmed.png" alt="The local run monitor shows one automatic receipt confirmation for the save node" width="620">
+
+### Delivery contract
+
+- Enable `FLOWTRAIL_RECEIPTS_ENABLED=true` and set the same `FLOWTRAIL_REVIEW_PUBLIC_KEY` on every instance. The default is off. This trusts **one issuer for all pending writes**, including lost replies. Use only on a trusted network. There is no tenant isolation or operator authentication.
+- POST the [signed receipt](#api-and-trust-boundary) itself as JSON to `/api/runs/{id}/receipts/{nodeId}`. The issuer must commit the final report first. HTTP 202 with `{"state":"RECEIVED","duplicate":false}` acknowledges durable admission. A repeat returns 200 without adding an event. Invalid proof returns 400, an unknown operation 404, a conflicting binding 409 and a disabled inbox 503.
+- Inspect `deliveries` in `GET /api/runs/{id}/reviews`. A callback can arrive before the POST returns. If a synchronous 200 agrees, the slot becomes `HTTP_CONFIRMED`. Contradictory evidence enters `CONFLICT` for human inspection. After a 202, a missing or invalid proof leaves the job on hold. An ordinary resume cannot resend the accepted write.
+- Each enabled instance scans up to 32 eligible receipts every 500 ms. Consumption verifies the stored proof again under the run lock. Receipt state, node output, audit and any requeue commit together. A manual confirmation (`MANUAL`) and a worker (`APPLIED`) compete for the same decision. If the trusted key changes, earlier pending signatures stop qualifying for automatic processing.
+- H2 initializes `receipt_inbox` at startup. MySQL uses Flyway V2. Upgrade all workers before sending asynchronous writes. Recovery depends on the local acceptance marker or receipt committing. If the acceptance audit write fails, a fresh transaction checks the lease and tries to restore the marker. If both transactions fail or the process dies before either commits, the existing unknown-write protocol still depends on downstream idempotency and reliable lookup.
+
+### Reproduce the gate
+
+```sh
+python scripts/receipt_smoke.py --batch
+python scripts/receipt_smoke.py --batch --baseline /path/to/7840860.jar
+```
+
+The optional comparison uses a separately built earlier JAR. Each row below was observed with a local synthetic peer on both H2 and MySQL 8.4. The peer held all 64 jobs until the workflow states were recorded. The new build then received two concurrent deliveries per report.
+
+| Build | Reports saved before release | Premature successors | Total POSTs | Effective receipts | Successors after release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `7840860` | 0 | 64 | 64 | 0 | 0 |
+| Receipt inbox | 0 | 0 | 64 | 64 | 64 |
+
+Append `--mysql` with the isolated test settings below to run two JVMs against one database on the new build. JSON evidence is written under `target/receipt-*.json`. The script also tests early and late callbacks, a forced stop after admission, restart, manual competition and event replay. These are correctness checks with a controlled peer.
 
 ## Receipt review
 
@@ -151,13 +193,16 @@ java -jar target/flowtrail-server.jar
 
 ## Documentation and Verification
 
-The receipt-review build passed **54 Maven tests** with MySQL enabled, 13 web-state tests and 6 report-service HTTP tests. Five original recovery scenarios passed on H2 and MySQL. See the [earlier 0.2.0 verification report](docs/verification-0.2.md) for the original baseline.
+The inbox build passed **68 Maven tests** with MySQL enabled, 15 web-state tests and 6 report-service HTTP tests. The receipt and manual review demos passed on H2 and MySQL 8.4. All five original recovery checks passed on H2. In the separate MySQL recovery script, a two-second lease occasionally expired during the model restart test. The model took three attempts and the script expected two. See the [earlier 0.2.0 verification report](docs/verification-0.2.md) for the original baseline.
+
+`ExternalWriteTest` checks that an oversized or truncated 202 body cannot trigger another write. `ReceiptInboxTest` checks rollback, conflicting evidence and competing consumers. It also reserves all but one database connection and reads the run, history and execution snapshot. Nested reads share a connection and standalone snapshots use repeatable read.
 
 ```sh
 mvn clean verify
 python scripts/collect_licenses.py --check
 python scripts/smoke.py
 python scripts/recovery_smoke.py
+python scripts/receipt_smoke.py --batch
 python -m unittest discover -s scripts -p test_mock_reports.py
 node --test scripts/ui-state.test.cjs scripts/ui-replay.test.cjs
 ```

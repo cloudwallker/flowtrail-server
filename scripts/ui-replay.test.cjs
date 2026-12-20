@@ -184,3 +184,44 @@ test('switching runs discards the draft and ignores stale review responses', asy
   await vm.runInContext('refreshInbox()', sandbox);
   assert.equal(elements.get('review-tasks').childElementCount, 1);
 });
+
+test('receipt cards replace the waiting state when the downstream result arrives', () => {
+  const { sandbox, elements } = browserFixture({});
+  vm.runInContext('showDeliveries({})', sandbox);
+  const list = elements.get('receipt-deliveries');
+  assert.equal(list.hidden, true);
+  let card;
+  list.append = entry => { card = entry; list.childElementCount++; };
+  for (const state of ['WAITING', 'APPLIED', 'CONFLICT']) {
+    sandbox.delivery = { nodeId: 'save', state, receiptId: 'report-1', updatedAt: 1 };
+    vm.runInContext('showDeliveries({deliveries:[delivery]})', sandbox);
+    assert.equal(list.hidden, false);
+    assert.equal(list.childElementCount, 1);
+    assert.equal(card.className, 'item ' + state.toLowerCase());
+  }
+});
+
+test('only polls while a callback can advance the current run and retains a pending draft', async () => {
+  const { sandbox, elements } = browserFixture({});
+  let timer, path;
+  sandbox.setTimeout = callback => { timer = callback; return 1; };
+  sandbox.clearTimeout = () => { timer = null; };
+  sandbox.fetch = async url => {
+    path = url;
+    return { ok: true, status: 200, json: async () => [] };
+  };
+  vm.runInContext(`
+    active = { runId:'a', reviews:{ pending:[{}] }, state:{ cursor:14 } };
+    $('review-receipt').value = 'in progress';
+    followReceipts(active);
+  `, sandbox);
+  assert.equal(timer, null);
+  vm.runInContext('active.reviews.inboxEnabled = true; followReceipts(active)', sandbox);
+  await timer();
+  assert.equal(path, '/api/runs/a/events/history?after=14');
+  assert.equal(elements.get('review-receipt').value, 'in progress');
+  vm.runInContext('active.reviews.pending = []; followReceipts(active)', sandbox);
+  assert.equal(timer, null);
+  vm.runInContext('active.reviews.pending = [{}]; followReceipts(active); stopMonitor()', sandbox);
+  assert.equal(timer, null);
+});
