@@ -417,7 +417,8 @@ public class RuntimeStore {
                     rs.getString("state"),
                     read(rs.getString("request_json"), new TypeReference<FrozenRequest>() {}),
                     rs.getString("response"),
-                    rs.getInt("checks")),
+                    rs.getInt("checks"),
+                    rs.getString("request_hash")),
             runId,
             nodeId)
         .stream()
@@ -495,7 +496,8 @@ public class RuntimeStore {
         || !expiry.toInstant().isAfter(now())) throw new StaleLeaseException();
   }
 
-  private void eventLocked(
+  // Call only inside a transaction holding the workflow_run row lock.
+  void eventLocked(
       String id, String node, Integer attempt, String type, Map<String, Object> payload) {
     long seq =
         jdbc.queryForObject("SELECT event_seq FROM workflow_run WHERE id=?", Long.class, id) + 1;

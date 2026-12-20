@@ -73,9 +73,10 @@ def read_events(base, run_id, after=0, limit=None):
 
 
 class Service:
-    def __init__(self, directory, mysql):
+    def __init__(self, directory, mysql, review_public_key=None):
         self.directory = directory
         self.mysql = mysql
+        self.review_public_key = review_public_key
         self.log = None
         self.process = None
         with socket.socket() as sock:
@@ -88,8 +89,10 @@ class Service:
     def start(self):
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith(("FLOWTRAIL_DB_", "SPRING_DATASOURCE_", "FLOWTRAIL_MODEL_")):
+            if key.startswith(("FLOWTRAIL_DB_", "SPRING_DATASOURCE_", "FLOWTRAIL_MODEL_", "FLOWTRAIL_REVIEW_")):
                 env.pop(key)
+        if self.review_public_key:
+            env["FLOWTRAIL_REVIEW_PUBLIC_KEY"] = self.review_public_key
         args = [self.java, "-Xmx256m", "-XX:ActiveProcessorCount=2", "-Dfile.encoding=UTF-8", "-jar", str(self.directory / "server.jar"),
                 "--server.address=127.0.0.1", "--server.port=" + str(self.port), "--flowtrail.runtime.lease-seconds=2"]
         if self.mysql:

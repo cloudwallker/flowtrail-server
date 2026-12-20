@@ -52,7 +52,15 @@ public class HttpNodeExecutor implements NodeExecutor {
   private String send(NodeDefinition node, ExecutionContext context, ExternalOperation operation) {
     FrozenRequest request = operation.request();
     Map<String, String> headers = new LinkedHashMap<>(request.headers());
+    // Header names may come from references in an existing workflow snapshot.
+    headers
+        .keySet()
+        .removeIf(
+            name ->
+                name.equalsIgnoreCase("Idempotency-Key")
+                    || name.equalsIgnoreCase("X-FlowTrail-Request-Hash"));
     headers.put("Idempotency-Key", operation.key());
+    headers.put("X-FlowTrail-Request-Hash", operation.requestHash());
     // A crash at any point after this transaction is an unknown outcome, including before send.
     store.operationState(context.lease(), node.id(), "UNKNOWN", null, false);
     HttpTransport.HttpResult response;

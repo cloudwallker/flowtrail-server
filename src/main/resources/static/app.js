@@ -5,6 +5,7 @@ let selectedId = null;
 let savedDefinition = '';
 let active = null;
 let generation = 0;
+let initialLoad = true;
 const templates = {
   hello: {
     definition: { name: '离线文本流程', nodes: [
@@ -37,10 +38,15 @@ const templates = {
 function notice(message, error = false) {
   $('notice').hidden = false; $('notice').className = 'notice' + (error ? ' error' : ''); $('notice').textContent = message;
 }
-async function api(path, options = {}) {
+async function api(path, options = {}, readHeaders) {
   const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...options.headers } });
   const value = response.status === 204 ? null : await response.json();
-  if (!response.ok) throw new Error(value?.message || '请求失败（' + response.status + '）');
+  if (!response.ok) {
+    const error = new Error(value?.message || '请求失败（' + response.status + '）');
+    error.status = response.status;
+    throw error;
+  }
+  if (readHeaders) readHeaders(response.headers);
   return value;
 }
 function element(tag, text, className) {
@@ -48,6 +54,135 @@ function element(tag, text, className) {
 }
 function empty(container, text) { container.replaceChildren(element('div', text, 'empty')); }
 function badge(value) { return element('span', value, 'status ' + (value || '').toLowerCase()); }
+function pendingReview() {
+  return active?.reviews?.pending.find(item => item.nodeId === $('review-node').value);
+}
+let inboxVersion = 0;
+let nextOffset = null;
+const inboxIds = new Set();
+async function refreshInbox(offset = 0) {
+  const request = ++inboxVersion;
+  let next;
+  const pending = await api('/api/reviews/pending?offset=' + offset, {},
+    headers => { next = headers?.get('X-Next-Offset'); });
+  if (request !== inboxVersion) return;
+  nextOffset = next ? Number(next) : null;
+  $('inbox-more').hidden = !nextOffset;
+  const tasks = $('review-tasks');
+  if (!offset) {
+    tasks.replaceChildren();
+    inboxIds.clear();
+  }
+  for (const task of pending) {
+    if (inboxIds.has(task.runId)) continue;
+    inboxIds.add(task.runId);
+    const link = element('a', task.workflowName + ' · ' + task.pendingCount + ' 笔待核查');
+    link.href = '/?run=' + encodeURIComponent(task.runId);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.append(element('div', new Date(task.waitingSince).toLocaleString() + ' · ' + task.runId, 'meta'));
+    tasks.append(link);
+  }
+  $('review-inbox').hidden = !inboxIds.size;
+  $('review-count').textContent = '待复核运行 · 已显示 ' + inboxIds.size + ' 条';
+}
+$('inbox-refresh').addEventListener('click', () => action(() => refreshInbox()));
+$('inbox-more').addEventListener('click', () => { if (nextOffset) action(() => refreshInbox(nextOffset)); });
+function previewReceipt() {
+  const pending = pendingReview();
+  const preview = $('receipt-preview');
+  const status = $('receipt-status');
+  $('review-confirm').disabled = true;
+  preview.hidden = true;
+  preview.textContent = '';
+  status.className = 'hint';
+  if (!pending || !active.reviews.enabled) return;
+  $('review-key').textContent = pending.operationKey;
+  $('review-hash').textContent = pending.requestHash;
+  const raw = $('review-receipt').value.trim();
+  if (!raw) {
+    status.textContent = '收到有效回执前保留待核查状态。确认操作不会重发原始写入请求。';
+    return;
+  }
+  status.className = 'hint invalid';
+  let receipt;
+  try { receipt = JSON.parse(raw); }
+  catch { status.textContent = '请粘贴完整的 JSON 回执。'; return; }
+  if (!receipt?.signature || typeof receipt.response !== 'string' || !receipt.receiptId) {
+    status.textContent = '请检查回执编号、原始响应和签名。';
+    return;
+  }
+  if (receipt.operationKey !== pending.operationKey || receipt.requestHash !== pending.requestHash) {
+    status.textContent = '操作键或请求摘要与此节点不符。请检查选中的节点。';
+    return;
+  }
+  status.className = 'hint';
+  status.textContent = '回执 ' + receipt.receiptId + ' · 待服务端验签。请核对以下响应，确认后将作为节点输出。';
+  preview.textContent = receipt.response || '（空响应）';
+  preview.hidden = false;
+  $('review-confirm').disabled = !!active.submittingReview || !$('reviewer').value.trim();
+}
+async function loadReviews(monitor) {
+  const version = ++monitor.reviewVersion;
+  const reviews = await api('/api/runs/' + encodeURIComponent(monitor.runId) + '/reviews');
+  if (active !== monitor || version !== monitor.reviewVersion) return;
+  monitor.reviews = reviews;
+  const { enabled, pending, audit } = reviews;
+  $('review-panel').hidden = !pending.length && !audit.length;
+  $('review-form').hidden = !enabled || !pending.length;
+  $('review-info').textContent = !pending.length ? '此运行暂无待复核写入。' : !enabled
+    ? '未配置信任公钥，无法确认回执。请联系本地服务维护人。'
+    : '有 ' + pending.length + ' 笔写入结果待核查。全部确认且没有其他失败后，工作流会继续执行。';
+  const nodes = $('review-node');
+  const selected = nodes.value;
+  nodes.replaceChildren();
+  for (const item of pending) {
+    const option = element('option', item.nodeId + ' · 第 ' + item.attemptId + ' 次尝试');
+    option.value = item.nodeId;
+    nodes.append(option);
+  }
+  if (pending.some(item => item.nodeId === selected)) nodes.value = selected;
+  else if (selected) $('review-receipt').value = '';
+  previewReceipt();
+  const history = $('review-history');
+  history.replaceChildren();
+  for (const entry of audit) {
+    const card = element('details', null, 'item');
+    const decision = entry.type === 'REVIEW_CONFIRMED' ? '已确认' : '冲突，未生效';
+    card.append(element('summary', '#' + entry.seq + ' · ' + entry.nodeId + ' · ' + decision
+      + ' · ' + entry.details.reviewer + ' · ' + new Date(entry.createdAt).toLocaleString()));
+    card.append(element('pre', JSON.stringify(entry.details, null, 2)));
+    history.append(card);
+  }
+}
+$('review-node').addEventListener('change', previewReceipt);
+$('reviewer').addEventListener('input', previewReceipt);
+$('review-receipt').addEventListener('input', previewReceipt);
+$('review-refresh').addEventListener('click', () => { if (active) action(() => watchRun(active.runId)); });
+$('review-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const pending = pendingReview();
+  if (!pending || $('review-confirm').disabled) return;
+  const monitor = active;
+  const path = '/api/runs/' + encodeURIComponent(monitor.runId) + '/reviews/' + encodeURIComponent(pending.nodeId);
+  const body = { reviewer: $('reviewer').value.trim(), receipt: JSON.parse($('review-receipt').value) };
+  monitor.submittingReview = true;
+  action(async () => {
+    let message;
+    try {
+      await api(path, { method: 'POST', body: JSON.stringify(body) });
+    } catch (error) {
+      if (error.status === 400) throw new Error('回执或复核人标记无效，未确认写入。请使用下游提供的完整签名回执。');
+      if (error.status !== 409) throw error;
+      message = '复核未生效，回执与待办不匹配或该节点已完成。请核对复核记录。';
+    } finally {
+      monitor.submittingReview = false;
+    }
+    if (active !== monitor) return;
+    await watchRun(monitor.runId);
+    notice(message || '回执已核验，写入结果已保存。请查看更新后的执行轨迹。', !!message);
+  });
+});
 function showRun(run) {
   $('run-status').textContent = run.status; $('run-status').className = 'status ' + run.status.toLowerCase();
   $('run-meta').textContent = run.id + ' · ' + (run.startedAt ? new Date(run.startedAt).toLocaleString() : '等待执行');
@@ -76,7 +211,7 @@ function showEvents(state) {
   const query = ($('event-filter').value || '').trim().toLowerCase();
   const issuesOnly = $('issues-only').checked;
   for (const event of state.events) {
-    if (issuesOnly && !/_(FAILED|INTERRUPTED|MANUAL_REVIEW|CANCELLED)$/.test(event.type)) continue;
+    if (issuesOnly && !/_(FAILED|INTERRUPTED|MANUAL_REVIEW|CANCELLED|CONFLICT)$/.test(event.type)) continue;
     if (query && !event.type.toLowerCase().includes(query) &&
         !(event.nodeId || '').toLowerCase().includes(query)) continue;
     if ($('hide-deltas').checked && event.type === 'LLM_DELTA') continue;
@@ -104,14 +239,25 @@ function stopMonitor() {
   generation++;
   if (active) { active.source?.close(); clearTimeout(active.retry); clearInterval(active.poll); }
   active = null;
+  $('review-panel').hidden = true;
+  $('review-receipt').value = '';
+  $('reviewer').value = '';
   $('reconnect').disabled = true; $('resume').disabled = true; $('connection').textContent = '未连接';
 }
 async function refreshRun(monitor) {
+  const request = ++monitor.refreshVersion;
   const run = await api('/api/runs/' + encodeURIComponent(monitor.runId));
-  if (active !== monitor) return;
+  if (active !== monitor || request !== monitor.refreshVersion) return;
   monitor.run = run; showRun(run);
   if (isTerminal(run.status)) {
     clearInterval(monitor.poll);
+    if (!monitor.reviewLoaded && (run.status === 'MANUAL_REVIEW'
+      || run.nodes?.some(node => node.attempts?.some(a => a.status === 'MANUAL_REVIEW' || a.status === 'INTERRUPTED'))
+      || monitor.state.events.some(e => e.type.startsWith('REVIEW_')))) {
+      monitor.reviewLoaded = true;
+      try { await Promise.all([loadReviews(monitor), refreshInbox()]); }
+      catch (error) { monitor.reviewLoaded = false; throw error; }
+    }
     await history(run.workflowId);
   }
 }
@@ -127,6 +273,7 @@ function connect(monitor) {
     try {
       const value = JSON.parse(event.data);
       if (!acceptEvent(monitor.state, value)) return;
+      if (value.type.startsWith('REVIEW_') || value.type === 'RUN_QUEUED') monitor.reviewLoaded = false;
       showEvents(monitor.state);
       if (value.type !== 'LLM_DELTA') refreshRun(monitor).catch(error => notice(error.message, true));
     } catch (error) {
@@ -153,7 +300,7 @@ function connect(monitor) {
 }
 async function watchRun(runId) {
   stopMonitor();
-  const monitor = { runId, state: createState(runId), source: null, run: null };
+  const monitor = { runId, state: createState(runId), source: null, run: null, refreshVersion: 0, reviewVersion: 0 };
   active = monitor; $('reconnect').disabled = false; showEvents(monitor.state);
   await refreshRun(monitor);
   if (active !== monitor) return;
@@ -173,7 +320,11 @@ async function history(id) {
   }
 }
 async function refresh() {
-  const values = await api('/api/workflows');
+  if (initialLoad) {
+    initialLoad = false;
+    await openSharedRun();
+  }
+  const [values] = await Promise.all([api('/api/workflows'), refreshInbox()]);
   if (!values.length) return empty($('workflows'), '尚未保存工作流');
   $('workflows').replaceChildren();
   for (const workflow of values) {
@@ -204,6 +355,7 @@ async function action(work) {
     buttons.forEach(button => button.disabled = previouslyDisabled.has(button));
     $('reconnect').disabled = !active;
     $('resume').disabled = !active?.run || !['FAILED', 'INTERRUPTED', 'MANUAL_REVIEW'].includes(active.run.status);
+    previewReceipt();
   }
 }
 function loadTemplate() {
@@ -245,4 +397,17 @@ $('resume').addEventListener('click', () => action(async () => {
 }));
 $('refresh').addEventListener('click', () => action(refresh));
 window.addEventListener('beforeunload', stopMonitor);
+async function openSharedRun() {
+  const id = new URLSearchParams(window.location.search).get('run');
+  if (!id || !/^[0-9a-f-]{36}$/.test(id)) return;
+  const run = await api('/api/runs/' + id);
+  const workflow = await api('/api/workflows/' + encodeURIComponent(run.workflowId));
+  const definition = { name: workflow.name, nodes: workflow.nodes };
+  selectedId = workflow.id;
+  savedDefinition = JSON.stringify(definition);
+  $('definition').value = JSON.stringify(definition, null, 2);
+  $('inputs').value = JSON.stringify(run.inputs, null, 2);
+  await watchRun(id);
+  notice('已载入运行记录 · ' + workflow.name);
+}
 loadTemplate(); action(refresh);

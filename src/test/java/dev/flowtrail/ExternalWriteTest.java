@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.flowtrail.api.*;
+import dev.flowtrail.error.ApiException;
+import dev.flowtrail.persistence.ReviewStore;
 import dev.flowtrail.persistence.RuntimeStore;
 import dev.flowtrail.service.FlowTrailService;
 import java.net.InetSocketAddress;
@@ -16,10 +18,15 @@ import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:external;DB_CLOSE_DELAY=-1")
+@SpringBootTest(
+    properties = {
+      "spring.datasource.url=jdbc:h2:mem:external;DB_CLOSE_DELAY=-1",
+      "flowtrail.review.public-key="
+    })
 class ExternalWriteTest {
   @Autowired FlowTrailService service;
   @Autowired RuntimeStore store;
+  @Autowired ReviewStore reviews;
 
   @Test
   void lostResponseIsConfirmedByOriginalKeyWithoutAnotherWrite() throws Exception {
@@ -94,6 +101,17 @@ class ExternalWriteTest {
       Run run =
           await(start("http://127.0.0.1:" + server.getAddress().getPort() + "/write", null).id());
       assertThat(run.status()).isEqualTo(RunStatus.MANUAL_REVIEW);
+      var queue = reviews.list(run.id());
+      assertThat(queue.enabled()).isFalse();
+      var item = queue.pending().getFirst();
+      var input =
+          new ReviewRequest(
+              "desk",
+              new ReviewRequest.Receipt(item.operationKey(), item.requestHash(), "test", "ok", ""));
+      assertThatThrownBy(() -> reviews.confirm(run.id(), "save", input))
+          .isInstanceOfSatisfying(
+              ApiException.class, e -> assertThat(e.getCode()).isEqualTo("REVIEW_DISABLED"));
+      assertThat(reviews.list(run.id())).isEqualTo(queue);
       service.resume(run.id());
       assertThat(await(run.id()).status()).isEqualTo(RunStatus.MANUAL_REVIEW);
       assertThat(writes).hasValue(1);
